@@ -19,3 +19,12 @@ class Jornada:
     observacion_biometrica: str = ""
     justificacion_biometrica: str = ""
     revision_sin_fecha: bool = False
+    hoja_biometrico: str = ""
+    filas_biometricas: tuple = ()
+    hoja_horarios: str = ""
+    fila_horario: int | None = None
+    filas_horario: tuple = ()
+    celda_entrada_horario: str = ""
+    celda_salida_horario: str = ""
+    entrada_original: str = ""
+    salida_original: str = ""

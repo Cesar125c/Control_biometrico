@@ -67,23 +67,25 @@ def generar(jornadas, fechas_excluidas=frozenset(), salidas_excepcionales=None):
             fila["atrasos"].append(f"{dia}: {minutos} min de atraso")
             fila["atrasos_minutos"] += minutos
 
-        salida_excepcional = salidas_excepcionales.get(jornada.fecha)
-        if salida_excepcional is not None and (
-            jornada.salida_programada is None
-            or salida_excepcional >= jornada.salida_programada
+        corte = salidas_excepcionales.get(jornada.fecha)
+        corte_aplicable = corte
+        if corte_aplicable is not None and not (
+            jornada.entrada_programada is not None
+            and jornada.salida_programada is not None
+            and jornada.entrada_programada
+            < corte_aplicable
+            < jornada.salida_programada
         ):
-            salida_excepcional = None
-        minutos = salidas_anticipadas.analizar(jornada, salida_excepcional)
+            corte_aplicable = None
+        minutos = salidas_anticipadas.analizar(jornada, corte_aplicable)
         if minutos:
             fila["salidas"].append(f"{dia}: {minutos} min de salida anticipada")
             fila["salidas_minutos"] += minutos
 
-        minutos = horas_extra.analizar(jornada, salida_excepcional)
+        minutos = horas_extra.analizar(jornada)
         if minutos:
             detalle = (
-                f"{minutos} min de horas extra"
-                if salida_excepcional is not None
-                else f"{minutos} min posteriores al horario; pendiente de validación"
+                f"{minutos} min posteriores al horario; pendiente de validación"
             )
             fila["horas_extra"].append(f"{dia}: {detalle}")
             fila["horas_extra_minutos"] += minutos
@@ -102,7 +104,7 @@ def generar(jornadas, fechas_excluidas=frozenset(), salidas_excepcionales=None):
                 "casos_revision": fila["casos_revision"],
             }
             for fila in filas
-            if fila["faltantes_marcacion"] or fila["casos_revision"]
+            if fila["dias_con_timbres_faltantes"]
         ],
         "Atrasos": [
             {

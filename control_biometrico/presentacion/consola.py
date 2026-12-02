@@ -10,6 +10,11 @@ from control_biometrico.infraestructura.lector_excel import (
     cargar,
 )
 from control_biometrico.aplicacion.servicio import generar
+from control_biometrico.infraestructura.equivalencias import (
+    guardar_equivalencias,
+    leer_equivalencias,
+    ruta_equivalencias,
+)
 from control_biometrico.infraestructura.reporte import exportar
 
 
@@ -65,6 +70,13 @@ def _leer_salidas_excepcionales(periodo):
             print(f"Error: {error}")
 
 
+def _confirmar_coincidencia(nombre_horario, nombre_biometrico, cedula):
+    print("\nPosible coincidencia de docente")
+    print(f"  HORARIOS AE: {nombre_horario}")
+    print(f"  BIOMETRICO: {nombre_biometrico} (cédula {cedula})")
+    return input("¿Es la misma persona? [s/N]: ").strip().casefold() in {"s", "si", "sí"}
+
+
 def ejecutar():
     ventana = tk.Tk()
     ventana.withdraw()
@@ -90,9 +102,16 @@ def ejecutar():
         ruta_salida = ruta_excel.with_name(
             f"reporte_{periodo.replace('/', '_')}.xlsx"
         )
+        ruta_configuracion = ruta_equivalencias()
+        equivalencias = leer_equivalencias(ruta_configuracion)
+        equivalencias_originales = equivalencias.copy()
+        opciones_cruce = {
+            "equivalencias": equivalencias,
+            "confirmar_coincidencia": _confirmar_coincidencia,
+        }
 
         try:
-            jornadas = cargar(ruta_excel, periodo)
+            jornadas = cargar(ruta_excel, periodo, **opciones_cruce)
         except PeriodoOrigenRequeridoError as error:
             print(error)
             anio_origen = input(
@@ -101,7 +120,7 @@ def ejecutar():
             if not anio_origen:
                 print("No se reasignaron fechas; operación cancelada.")
                 return
-            jornadas = cargar(ruta_excel, periodo, int(anio_origen))
+            jornadas = cargar(ruta_excel, periodo, int(anio_origen), **opciones_cruce)
         fechas_excluidas = _leer_fechas_excluidas(periodo)
         salidas_excepcionales = _leer_salidas_excepcionales(periodo)
         filas = generar(jornadas, fechas_excluidas, salidas_excepcionales)
@@ -116,6 +135,12 @@ def ejecutar():
                 f"{personas_con_avisos} personas tienen observaciones o avisos. "
                 "Consulta «Casos para revisión» en la pestaña Marcaciones."
             )
+        if equivalencias != equivalencias_originales:
+            try:
+                guardar_equivalencias(ruta_configuracion, equivalencias)
+                print(f"Equivalencias guardadas en {ruta_configuracion}")
+            except OSError as error:
+                print(f"No se pudieron guardar las equivalencias para otros informes: {error}")
 
     except PeriodoSinRegistrosError as error:
         print(error)

@@ -10,9 +10,18 @@ from openpyxl.utils.datetime import from_excel
 
 from control_biometrico.dominio.modelos import Jornada
 from control_biometrico.dominio.nombres import clave
+from control_biometrico.aplicacion.coincidencias import resolver_variantes
 
 
 EQUIVALENCIAS_ANIO_BIOMETRICO = {2030: 2026}
+
+ENCABEZADOS_BIOMETRICO = (
+    "3. Apellidos y nombres", "4. Cedula", "7. Fecha", "8. Marc/Ent",
+    "9. Marc/Sal", "9. Observaciones", "10. Justificacion",
+)
+ENCABEZADOS_HORARIOS = (
+    "Docente", "Dia", "Hora de entrada", "Hora de salida", "Feriados",
+)
 
 
 class PeriodoSinRegistrosError(ValueError):
@@ -117,7 +126,36 @@ def _localizar_encabezados(hoja, encabezados):
         }
         if all(clave(nombre) in indices for nombre in encabezados):
             return numero, indices
-    raise ValueError(f"Faltan encabezados en la hoja {hoja.title}")
+    raise ValueError(
+        f"Faltan encabezados en la hoja {hoja.title}: "
+        + ", ".join(sorted(faltantes, key=clave))
+    )
+
+
+def _encabezados_disponibles(hoja, encabezados):
+    esperados = {clave(nombre): nombre for nombre in encabezados}
+    for numero, fila in enumerate(hoja.iter_rows(values_only=True), 1):
+        encontrados = {clave(valor) for valor in fila if valor is not None}
+        if set(esperados).issubset(encontrados):
+            return numero, ()
+    encontrados = {
+        clave(valor)
+        for fila in hoja.iter_rows(values_only=True)
+        for valor in fila
+        if valor is not None
+    }
+    return None, tuple(
+        nombre for normalizado, nombre in esperados.items()
+        if normalizado not in encontrados
+    )
+
+
+def _resolver_hoja(libro, nombre):
+    buscada = clave(nombre)
+    coincidencias = [hoja for hoja in libro.worksheets if clave(hoja.title) == buscada]
+    if len(coincidencias) != 1:
+        raise ValueError(f"No se encontró una pestaña única llamada «{nombre}».")
+    return coincidencias[0]
 
 
 def _dia_semana(valor):
@@ -251,33 +289,20 @@ def _seleccionar_anio_origen(mes, anio, periodos, anio_origen_confirmado):
     raise PeriodoOrigenRequeridoError(f"{mes:02d}/{anio}", disponibles, anios_mismo_mes)
 
 
-def cargar(ruta, periodo, anio_origen_confirmado=None):
+def cargar(
+    ruta, periodo, anio_origen_confirmado=None, *,
+    equivalencias=None, confirmar_coincidencia=None,
+    hoja_biometrico="BIOMETRICO", hoja_horarios="HORARIOS AE",
+):
     mes, anio = _periodo(periodo)
     libro = load_workbook(ruta, read_only=True, data_only=True)
     try:
-        hojas = {clave(hoja.title): hoja for hoja in libro.worksheets}
-        if "BIOMETRICO" not in hojas or "HORARIOS AE" not in hojas:
-            raise ValueError(
-                "El archivo debe contener las hojas BIOMETRICO y HORARIOS AE"
-            )
-        biometrico = hojas["BIOMETRICO"]
-        horarios = hojas["HORARIOS AE"]
-        fila_b, indices_b = _localizar_encabezados(
-            biometrico,
-            [
-                "3. Apellidos y nombres",
-                "4. Cedula",
-                "7. Fecha",
-                "8. Marc/Ent",
-                "9. Marc/Sal",
-                "9. Observaciones",
-                "10. Justificacion",
-            ],
-        )
-        fila_h, indices_h = _localizar_encabezados(
-            horarios,
-            ["Docente", "Dia", "Hora de entrada", "Hora de salida", "Feriados"],
-        )
+        biometrico = _resolver_hoja(libro, hoja_biometrico)
+        horarios = _resolver_hoja(libro, hoja_horarios)
+        if biometrico is horarios:
+            raise ValueError("Las pestañas de timbradas y horarios deben ser distintas.")
+        fila_b, indices_b = _localizar_encabezados(biometrico, ENCABEZADOS_BIOMETRICO)
+        fila_h, indices_h = _localizar_encabezados(horarios, ENCABEZADOS_HORARIOS)
         indice = lambda indices, nombre: indices[clave(nombre)]
 
         indice_cedula_h = next(
@@ -299,6 +324,8 @@ def cargar(ruta, periodo, anio_origen_confirmado=None):
 
         horarios_por_persona = defaultdict(lambda: defaultdict(dict))
         nombres_horario = {}
+        filas_horario_persona = {}
+        columna_entrada = indice(indices_h, "Hora de entrada")
         columna_salida = indice(indices_h, "Hora de salida")
         for numero, fila in enumerate(
             horarios.iter_rows(min_row=fila_h + 1, values_only=True), fila_h + 1
@@ -323,6 +350,7 @@ def cargar(ruta, periodo, anio_origen_confirmado=None):
             nombres_horario.setdefault(
                 identidad, str(nombre).strip() if nombre else "(Nombre no identificado)"
             )
+            filas_horario_persona.setdefault(identidad, numero)
 
         filas_biometricas = []
         periodos_detectados = set()
@@ -388,30 +416,43 @@ def cargar(ruta, periodo, anio_origen_confirmado=None):
             mes, anio, periodos_detectados, anio_origen_confirmado
         )
         biomarcaciones = defaultdict(list)
-        identidades_periodo = set()
+        nombres_por_cedula = defaultdict(set)
         for fila in filas_biometricas:
             fecha_origen = fila["fecha_origen"]
             if (fecha_origen.year, fecha_origen.month) != (anio_origen, mes):
                 continue
             fecha_objetivo = _fecha_objetivo(fecha_origen, anio)
             fila["fecha"] = fecha_objetivo
-            identidades_periodo.add(fila["identidad"])
+            if fila["cedula"] and fila["nombre"]:
+                nombres_por_cedula[fila["cedula"]].add(fila["nombre"])
             biomarcaciones[(fila["identidad"], fecha_objetivo)].append(fila)
+
+        candidatos_por_horario = {
+            (nombre, cedula): (
+                {("cedula", cedula)} & identidades_biometricas
+                if cedula
+                else bio_identidades_por_nombre.get(nombre, set())
+            )
+            for nombre, cedula in horarios_por_persona
+        }
+        avisos_identidad = resolver_variantes(
+            candidatos_por_horario, nombres_horario, nombres_por_cedula,
+            equivalencias if equivalencias is not None else {},
+            confirmar_coincidencia,
+        )
 
         jornadas = []
         ancla_periodo = date(anio, mes, 1)
         for identidad_horario, dias in horarios_por_persona.items():
-            nombre_clave, cedula_horario = identidad_horario
+            _, cedula_horario = identidad_horario
             nombre = nombres_horario[identidad_horario]
-            if cedula_horario:
-                candidatos = {("cedula", cedula_horario)} & identidades_biometricas
-            else:
-                candidatos = bio_identidades_por_nombre.get(nombre_clave, set())
+            candidatos = candidatos_por_horario[identidad_horario]
 
             if len(candidatos) != 1:
                 if not candidatos:
-                    texto_revision = (
-                        "No se encontró una coincidencia para este docente en BIOMETRICO"
+                    texto_revision = avisos_identidad.get(
+                        identidad_horario,
+                        "No se encontró una coincidencia para este docente en BIOMETRICO",
                     )
                 else:
                     texto_revision = (
@@ -429,6 +470,8 @@ def cargar(ruta, periodo, anio_origen_confirmado=None):
                         texto_revision,
                         registro_biometrico=False,
                         revision_sin_fecha=True,
+                        hoja_horarios=horarios.title,
+                        fila_horario=filas_horario_persona.get(identidad_horario),
                     )
                 )
                 continue
@@ -458,6 +501,9 @@ def cargar(ruta, periodo, anio_origen_confirmado=None):
                             None,
                             "Horario ambiguo para este día; revisar HORARIOS AE",
                             registro_biometrico=False,
+                            hoja_horarios=horarios.title,
+                            fila_horario=next(iter(horarios_dia.values())),
+                            filas_horario=tuple(horarios_dia.values()),
                         )
                     )
                     continue
@@ -478,6 +524,10 @@ def cargar(ruta, periodo, anio_origen_confirmado=None):
                             None,
                             "Horario incompleto; revisar HORARIOS AE",
                             registro_biometrico=False,
+                            hoja_horarios=horarios.title,
+                            fila_horario=fila_horario,
+                            celda_entrada_horario=(f"{get_column_letter(columna_entrada + 1)}{fila_horario}" if entrada_programada is None else ""),
+                            celda_salida_horario=(f"{get_column_letter(columna_salida + 1)}{fila_horario}" if salida_programada is None else ""),
                         )
                     )
                     continue
@@ -502,6 +552,11 @@ def cargar(ruta, periodo, anio_origen_confirmado=None):
                             None,
                             "; ".join([*obs, "Sin registro en BIOMETRICO"]),
                             registro_biometrico=False,
+                            hoja_biometrico=biometrico.title,
+                            hoja_horarios=horarios.title,
+                            fila_horario=fila_horario,
+                            celda_entrada_horario=f"{get_column_letter(columna_entrada + 1)}{fila_horario}",
+                            celda_salida_horario=f"{get_column_letter(columna_salida + 1)}{fila_horario}",
                         )
                     )
                     continue
@@ -569,6 +624,14 @@ def cargar(ruta, periodo, anio_origen_confirmado=None):
                         True,
                         " | ".join(notas),
                         " | ".join(justificaciones),
+                        hoja_biometrico=biometrico.title,
+                        filas_biometricas=tuple(registro["fila"] for registro in registros),
+                        hoja_horarios=horarios.title,
+                        fila_horario=fila_horario,
+                        celda_entrada_horario=f"{get_column_letter(columna_entrada + 1)}{fila_horario}",
+                        celda_salida_horario=f"{get_column_letter(columna_salida + 1)}{fila_horario}",
+                        entrada_original=(str(registros[0]["entrada"]) if len(registros) == 1 and not _vacio(registros[0]["entrada"]) else ""),
+                        salida_original=(str(registros[0]["salida"]) if len(registros) == 1 and not _vacio(registros[0]["salida"]) else ""),
                     )
                 )
 
@@ -582,3 +645,60 @@ def cargar(ruta, periodo, anio_origen_confirmado=None):
         )
     finally:
         libro.close()
+
+
+def inspeccionar_libro(ruta):
+    """Detecta hojas compatibles y periodos por hoja, abriendo el libro en lectura."""
+    libro = load_workbook(ruta, read_only=True, data_only=True)
+    try:
+        compatibles = {"biometrico": {}, "horarios": {}}
+        periodos_por_hoja = {}
+        errores_periodo = {}
+        for hoja in libro.worksheets:
+            fila_b, faltantes_b = _encabezados_disponibles(hoja, ENCABEZADOS_BIOMETRICO)
+            compatibles["biometrico"][hoja.title] = {"fila": fila_b, "faltantes": faltantes_b}
+            fila_h, faltantes_h = _encabezados_disponibles(hoja, ENCABEZADOS_HORARIOS)
+            compatibles["horarios"][hoja.title] = {"fila": fila_h, "faltantes": faltantes_h}
+            if fila_b is None:
+                continue
+            _, indices = _localizar_encabezados(hoja, ENCABEZADOS_BIOMETRICO)
+            periodos = set()
+            try:
+                for numero, fila in enumerate(hoja.iter_rows(min_row=fila_b + 1, values_only=True), fila_b + 1):
+                    relevantes = tuple(fila[indices[clave(nombre)]] for nombre in ENCABEZADOS_BIOMETRICO)
+                    if all(_vacio(valor) for valor in relevantes):
+                        continue
+                    fecha_biometrica = fecha(relevantes[2])
+                    if fecha_biometrica is None:
+                        raise ValueError(f"No se pudo interpretar una fecha en la fila {numero}.")
+                    periodos.add((fecha_biometrica.year, fecha_biometrica.month))
+                periodos_por_hoja[hoja.title] = tuple(f"{mes:02d}/{anio}" for anio, mes in sorted(periodos))
+            except ValueError as error:
+                errores_periodo[hoja.title] = str(error)
+        return {
+            "hojas": tuple(hoja.title for hoja in libro.worksheets),
+            "compatibles": compatibles,
+            "periodos_por_hoja": periodos_por_hoja,
+            "errores_periodo": errores_periodo,
+        }
+    finally:
+        libro.close()
+
+
+def inspeccionar_excel(ruta, hoja_biometrico="BIOMETRICO", hoja_horarios="HORARIOS AE"):
+    """Valida las hojas elegidas y devuelve los periodos biometricos detectados."""
+    inspeccion = inspeccionar_libro(ruta)
+    for rol, nombre in (("biometrico", hoja_biometrico), ("horarios", hoja_horarios)):
+        info = next((datos for titulo, datos in inspeccion["compatibles"][rol].items()
+                     if clave(titulo) == clave(nombre)), None)
+        if info is None:
+            raise ValueError(f"No se encontro la pestana '{nombre}'.")
+        if info["faltantes"]:
+            raise ValueError(f"La pestana '{nombre}' no es compatible. Faltan columnas: " + ", ".join(info["faltantes"]))
+    titulo = next((x for x in inspeccion["periodos_por_hoja"] if clave(x) == clave(hoja_biometrico)), None)
+    if titulo is None:
+        detalle = next((v for k, v in inspeccion["errores_periodo"].items() if clave(k) == clave(hoja_biometrico)), None)
+        if detalle:
+            raise ValueError(detalle)
+        raise ValueError(f"No se detectaron fechas en '{hoja_biometrico}'.")
+    return inspeccion["periodos_por_hoja"][titulo]

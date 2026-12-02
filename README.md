@@ -1,8 +1,10 @@
-# Control biométrico por consola
+# Control Biométrico
 
-La aplicación conserva el selector de archivos de Windows para elegir un libro
-Excel `.xlsx`, y solicita por consola el período del informe en formato
-`MM/AAAA`. En el archivo fuente actual, las fechas que tienen año 2030 se
+Al iniciar `py .\\main.py` se abre la interfaz gráfica de escritorio. Para usar
+el flujo anterior de consola, ejecuta `py .\\main.py --console`.
+
+La aplicación permite elegir un libro Excel `.xlsx` o `.xlsm` y solicita un
+período en formato `MM/AAAA`. En el archivo fuente actual, las fechas que tienen año 2030 se
 interpretan como 2026 solo al solicitar un período de 2026 sin registros
 directos. Si el año solicitado coincide con las fechas del libro, se procesan
 sin ajuste. Otras equivalencias de año requieren confirmar el año de origen.
@@ -54,5 +56,11 @@ la exclusión de todo el día.
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-python main.py
+py .\\main.py
+```
+
+Para comparar con el flujo de consola:
+
+```powershell
+py .\\main.py --console
 ```
