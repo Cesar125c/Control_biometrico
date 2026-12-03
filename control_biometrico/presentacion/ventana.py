@@ -6,7 +6,7 @@ import queue
 import re
 import threading
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from control_biometrico.aplicacion.servicio import generar
 from control_biometrico.dominio.nombres import clave
@@ -47,6 +47,15 @@ def _identidades_por_nombre(jornadas):
         if nombre and jornada.cedula:
             cedulas.setdefault(nombre, set()).add(jornada.cedula)
     return cedulas
+
+
+def _misma_ruta_archivo(ruta_a, ruta_b):
+    try:
+        return os.path.samefile(ruta_a, ruta_b)
+    except OSError:
+        return os.path.normcase(os.path.abspath(ruta_a)) == os.path.normcase(
+            os.path.abspath(ruta_b)
+        )
 
 
 def _identidad_docente(jornada, cedulas_por_nombre=None):
@@ -105,15 +114,6 @@ def _preparar_alertas(jornadas, fechas_excluidas):
 
     for jornada in jornadas:
         if jornada.revision_sin_fecha:
-            if jornada.observacion:
-                ambigua = "AMBIGUA" in clave(jornada.observacion)
-                nueva(
-                    jornada,
-                    "Identidad ambigua sin confirmar" if ambigua else "Identidad sin confirmar",
-                    jornada.observacion + ". Confirma el docente correcto en la hoja de horarios y en la hoja de timbradas.",
-                    _origen_horarios(jornada),
-                    "No se evaluaron jornadas ni novedades para este docente.",
-                )
             continue
         if jornada.fecha in fechas_excluidas:
             continue
@@ -140,78 +140,8 @@ def _preparar_alertas(jornadas, fechas_excluidas):
                 info["fechas"].add(jornada.fecha)
                 # Las fechas se agrupan más abajo por docente y celda de horario.
 
-        if jornada.observacion_biometrica or jornada.justificacion_biometrica:
-            for etiqueta, texto in (
-                ("Observación", jornada.observacion_biometrica),
-                ("Justificación", jornada.justificacion_biometrica),
-            ):
-                if texto:
-                    notas.append({
-                        "identidad": _identidad_docente(jornada, cedulas_por_nombre),
-                        "docente": jornada.nombre,
-                        "cedula": jornada.cedula or "—",
-                        "fecha": jornada.fecha,
-                        "problema": f"{etiqueta}: {texto}",
-                        "origen": _origen_biometrico(jornada),
-                    })
-
         if jornada.revision_sin_fecha:
             continue
-        obs = jornada.observacion or ""
-        obs_clave = clave(obs)
-        salida_anterior = (
-            jornada.entrada_real is not None and jornada.salida_real is not None
-            and jornada.salida_real < jornada.entrada_real
-        )
-        if salida_anterior:
-            nueva(
-                jornada,
-                f"Entrada {jornada.entrada_real:%H:%M} y salida {jornada.salida_real:%H:%M} aparecen bajo la misma fecha.",
-                "Confirma la fecha real de salida; una marcación de madrugada podría pertenecer al día siguiente.",
-                _origen_biometrico(jornada),
-                "No se evaluaron salida anticipada ni horas extra.",
-            )
-        elif jornada.duplicada:
-            nueva(
-                jornada, "Hay más de un registro biométrico para la fecha.",
-                "Revisa y determina cuál fila corresponde a la jornada.",
-                _origen_biometrico(jornada),
-                "No se evaluaron atraso, salida anticipada ni horas extra.",
-            )
-        else:
-            if jornada.entrada_invalida:
-                nueva(jornada, f"El timbre de entrada no se pudo interpretar: {jornada.entrada_original or 'valor no disponible'}.",
-                      "Corrige o confirma el valor de entrada en el archivo original.",
-                      _origen_biometrico(jornada), "No se evaluó el atraso.")
-            if jornada.salida_invalida and not salida_anterior:
-                nueva(jornada, f"El timbre de salida no se pudo interpretar: {jornada.salida_original or 'valor no disponible'}.",
-                      "Corrige o confirma el valor de salida en el archivo original.",
-                      _origen_biometrico(jornada),
-                      "No se evaluaron salida anticipada ni horas extra.")
-
-        if "SIN REGISTRO EN BIOMETRICO" in obs_clave:
-            origen_sin_registro = _origen_horarios(
-                jornada, jornada.celda_entrada_horario
-            )
-            if jornada.hoja_biometrico:
-                origen_sin_registro += (
-                    f"; no se localizó fila coincidente en la hoja {jornada.hoja_biometrico}"
-                )
-            nueva(
-                jornada, "El turno programado no tiene fila biométrica para esta fecha.",
-                "Comprueba si faltó la marcación o si el docente aparece con otra identidad.",
-                origen_sin_registro,
-                "No se evaluaron atraso, salida anticipada ni horas extra. Tampoco se clasificó como timbre faltante porque no se encontró una fila biométrica.",
-            )
-
-        # Cualquier incidencia restante del lector se conserva para revisión.
-        conocidas = ("HORARIO INCOMPLETO", "SIN HORA DE SALIDA PROGRAMADA",
-                     "SIN REGISTRO EN BIOMETRICO", "TIMBRE DE ENTRADA INVALIDO",
-                     "TIMBRE DE SALIDA INVALIDO", "HAY ", "HORARIO AMBIGUO", "ENTRADA ")
-        if obs and not salida_anterior and not any(marca in obs_clave for marca in conocidas):
-            nueva(jornada, obs, "Revisa la incidencia indicada en el archivo fuente.",
-                  _origen_horarios(jornada), "Revisa qué cálculos quedaron sin evaluar.")
-
     for info in incompletos.values():
         jornada = info["jornada"]
         falta = info["falta"]
@@ -370,6 +300,40 @@ def _crear_datos_graficas(jornadas, resultado, fechas_excluidas, periodo):
     return graficas
 
 
+def _casos_para_revisar(jornadas, fechas_excluidas):
+    casos = []
+    for jornada in jornadas:
+        if jornada.revision_sin_fecha or jornada.fecha in fechas_excluidas:
+            continue
+        origen = _origen_biometrico(jornada)
+        marcas = []
+        if jornada.entrada_real is not None:
+            marcas.append(f"Entrada {jornada.entrada_real:%H:%M}")
+        elif jornada.entrada_original:
+            marcas.append(f"Entrada {jornada.entrada_original}")
+        if jornada.salida_real is not None:
+            marcas.append(f"Salida {jornada.salida_real:%H:%M}")
+        elif jornada.salida_original:
+            marcas.append(f"Salida {jornada.salida_original}")
+        if jornada.duplicada:
+            marcas = list(jornada.marcas_fuente) or marcas
+            casos.append({
+                "docente": jornada.nombre, "cedula": jornada.cedula or "—",
+                "fecha": jornada.fecha, "marcas": ", ".join(marcas) or "Varias filas biométricas",
+                "origen": origen, "efecto": "Los cálculos de esta jornada se omiten por duplicidad.",
+                "recomendacion": "Compara las filas y confirma cuál registro corresponde a la jornada.",
+            })
+        elif (jornada.entrada_real is not None and jornada.salida_real is not None
+              and jornada.salida_real < jornada.entrada_real):
+            casos.append({
+                "docente": jornada.nombre, "cedula": jornada.cedula or "—",
+                "fecha": jornada.fecha, "marcas": ", ".join(marcas), "origen": origen,
+                "efecto": "No se calculan salida anticipada ni horas extra para esta jornada.",
+                "recomendacion": "Confirma si la salida de madrugada pertenece al día siguiente.",
+            })
+    return casos
+
+
 class _Cancelado(Exception):
     pass
 
@@ -392,6 +356,11 @@ class VentanaControlBiometrico:
         self._editar_cierre = None
         self._salida_generada = None
         self._alertas_actuales = []
+        self._alertas_previas = []
+        self._identidades_pendientes = []
+        self._casos_revision_actuales = []
+        self._campos_fecha_mostrados = set()
+        self._campos_fecha_activos = set()
         self._notas_actuales = []
         self._inspeccion = None
         self._cargando_archivo_inicial = False
@@ -622,7 +591,7 @@ class VentanaControlBiometrico:
         excepciones = ttk.LabelFrame(
             contenedor, text="Excepciones", style="Section.TLabelframe"
         )
-        excepciones.grid(row=3, column=0, sticky="nsew", pady=(0, 12))
+        excepciones.grid(row=4, column=0, sticky="nsew", pady=(0, 12))
         excepciones.columnconfigure(0, weight=1, uniform="excepciones")
         excepciones.columnconfigure(1, weight=1, uniform="excepciones")
         excepciones.rowconfigure(0, weight=1)
@@ -637,7 +606,29 @@ class VentanaControlBiometrico:
         reporte = ttk.LabelFrame(
             contenedor, text="Reporte", style="Section.TLabelframe"
         )
-        reporte.grid(row=4, column=0, sticky="nsew")
+        advertencias = ttk.LabelFrame(
+            contenedor, text="Advertencias y recomendaciones", style="Section.TLabelframe"
+        )
+        advertencias.grid(row=3, column=0, sticky="ew", pady=(0, 12))
+        advertencias.columnconfigure(0, weight=1)
+        advertencias.rowconfigure(0, weight=1)
+        texto_advertencias = ttk.Frame(advertencias, style="Panel.TFrame")
+        texto_advertencias.grid(row=0, column=0, sticky="ew")
+        texto_advertencias.columnconfigure(0, weight=1)
+        self._advertencias_text = tk.Text(
+            texto_advertencias, height=8, wrap="word", relief="solid", borderwidth=1,
+            background=_BLANCO, foreground=_TEXTO, font=("Segoe UI", 9),
+            padx=10, pady=8,
+        )
+        barra_advertencias = ttk.Scrollbar(
+            texto_advertencias, orient="vertical", command=self._advertencias_text.yview
+        )
+        self._advertencias_text.configure(yscrollcommand=barra_advertencias.set)
+        self._advertencias_text.grid(row=0, column=0, sticky="ew")
+        barra_advertencias.grid(row=0, column=1, sticky="ns")
+        self._actualizar_advertencias()
+
+        reporte.grid(row=5, column=0, sticky="nsew")
         reporte.columnconfigure(0, weight=1)
         reporte.rowconfigure(2, weight=1)
         self._reporte_estado_label = ttk.Label(
@@ -677,12 +668,6 @@ class VentanaControlBiometrico:
                 tarjeta, textvariable=descripcion, style="Muted.TLabel", wraplength=260
             ).grid(row=2, column=0, sticky="w")
             self._metricas[clave_metrica] = (valor, descripcion)
-            if clave_metrica == "revision":
-                self._boton_ver_alertas = ttk.Button(
-                    tarjeta, text="Ver alertas", command=self._mostrar_alertas
-                )
-                self._boton_ver_alertas.grid(row=3, column=0, sticky="w", pady=(6, 0))
-                self._boton_ver_alertas.grid_remove()
 
         grafico = ttk.LabelFrame(
             reporte, text="Resumen visual del período", style="Section.TLabelframe"
@@ -842,6 +827,53 @@ class VentanaControlBiometrico:
         self.progreso.grid(row=1, column=3, padx=(12, 0))
         self.progreso.grid_remove()
 
+    def _actualizar_advertencias(self, datos=None):
+        if datos is not None:
+            self._alertas_previas, self._identidades_pendientes, self._casos_revision_actuales = datos
+        self._advertencias_text.configure(state="normal")
+        self._advertencias_text.delete("1.0", "end")
+        self._advertencias_text.insert("end", "Revisar archivo\n")
+        filas_invalidas = ()
+        hoja_bio = self._pestana_bio_var.get()
+        if self._inspeccion and hoja_bio:
+            filas_invalidas = self._inspeccion.get("fechas_invalidas", {}).get(hoja_bio, ())
+        if filas_invalidas:
+            self._advertencias_text.insert(
+                "end", f"Fechas inválidas: {len(filas_invalidas)} en {hoja_bio}, "
+                f"fila(s) {', '.join(map(str, filas_invalidas))}. No se usarán esas filas.\n"
+            )
+        for alerta in self._alertas_previas:
+            fechas = ", ".join(_fecha_larga(fecha) for fecha in alerta["fechas"])
+            self._advertencias_text.insert(
+                "end", f"{alerta['docente']} · {alerta['problema']}\n"
+                f"Origen: {alerta['origen']} · {fechas}. Afectación: {alerta['calculo']}\n"
+            )
+        for identidad in self._identidades_pendientes:
+            self._advertencias_text.insert(
+                "end", f"{identidad['problema']} · Docente: {identidad['docente']} "
+                f"(cédula {identidad['cedula']}). Origen: {identidad['origen']}. "
+                f"Afectación: no se vincularon automáticamente sus marcaciones.\n"
+            )
+        if not filas_invalidas and not self._alertas_previas and not self._identidades_pendientes:
+            if self._inspeccion is None:
+                self._advertencias_text.insert("end", "Selecciona un Excel para revisar el archivo.\n")
+            elif datos is None:
+                self._advertencias_text.insert("end", "No se detectaron fechas inválidas.\n")
+            else:
+                self._advertencias_text.insert("end", "No se detectaron problemas adicionales del archivo.\n")
+        self._advertencias_text.insert("end", "\nCasos para revisar\n")
+        if not self._casos_revision_actuales:
+            self._advertencias_text.insert("end", "No se encontraron casos que requieran revisión.\n")
+        else:
+            for caso in self._casos_revision_actuales:
+                self._advertencias_text.insert(
+                    "end", f"{caso['docente']} · Cédula {caso['cedula']} · "
+                    f"{caso['fecha']:%d/%m/%Y}: {caso['marcas']}\n"
+                    f"Origen: {caso['origen']}. Afectación: {caso['efecto']} "
+                    f"Recomendación: {caso['recomendacion']}\n"
+                )
+        self._advertencias_text.configure(state="disabled")
+
     def _ajustar_region_desplazamiento(self, _evento=None):
         self._canvas.configure(scrollregion=self._canvas.bbox("all"))
 
@@ -852,6 +884,10 @@ class VentanaControlBiometrico:
     def _rueda_del_ratón(self, evento):
         if not self._canvas.winfo_exists():
             return
+        ruta_widget = str(evento.widget)
+        ruta_hora = str(self.cierre_hora_entry)
+        if ruta_widget == ruta_hora or ruta_widget.startswith(ruta_hora + "."):
+            return "break"
         unidades = -1 if evento.delta > 0 else 1
         self._canvas.yview_scroll(unidades * max(1, abs(evento.delta) // 120), "units")
 
@@ -905,12 +941,10 @@ class VentanaControlBiometrico:
             )
         else:
             self._metricas["revision"][1].set("Sin alertas de revisión")
-        self._boton_ver_alertas.grid()
 
     def _restablecer_panel_ejecucion(self):
         self._alertas_actuales = []
         self._notas_actuales = []
-        self._boton_ver_alertas.grid_remove()
         for valor, _detalle in self._metricas.values():
             valor.set("—")
         self._metricas["analizados"][1].set(
@@ -945,7 +979,7 @@ class VentanaControlBiometrico:
             "atrasos": ("minutos", "atraso"),
             "faltantes": ("días-persona", "días con timbres faltantes"),
             "salidas": ("minutos", "salida anticipada"),
-            "extra": ("minutos", "posteriores al horario"),
+            "extra": ("minutos", "horas extra"),
         }
         for clave_grafica, vista in self._graficas.items():
             datos = datos_graficas[clave_grafica]
@@ -960,8 +994,6 @@ class VentanaControlBiometrico:
             if clave_grafica == "atrasos" and datos.get("maximo"):
                 dia, minutos = datos["maximo"]
                 resumen += f" · Día con más atraso: {dia:%d/%m/%Y} ({minutos} min)"
-            if clave_grafica == "extra":
-                resumen += " · Pendiente de validación; no es tiempo autorizado"
             vista["resumen"].set(resumen)
             vista["unidad"] = unidad
             vista["concepto"] = concepto
@@ -1072,9 +1104,10 @@ class VentanaControlBiometrico:
                 if estado == "excluida":
                     texto = f"{dia:%d/%m/%Y}: fecha excluida; no se evaluó."
                 elif valor:
-                    texto = f"{dia:%d/%m/%Y}: {valor} {vista['unidad']} de {vista['concepto']}"
                     if clave_grafica == "extra":
-                        texto += "; pendiente de validación, no autorizado"
+                        texto = f"{dia:%d/%m/%Y}: {valor} min de horas extra"
+                    else:
+                        texto = f"{dia:%d/%m/%Y}: {valor} {vista['unidad']} de {vista['concepto']}"
                 elif estado == "evaluada":
                     texto = f"{dia:%d/%m/%Y}: 0 {vista['unidad']}; día evaluado sin incidencias."
                 else:
@@ -1102,6 +1135,13 @@ class VentanaControlBiometrico:
         self.excluida_entry.grid(row=0, column=0, sticky="ew", padx=(0, 8))
         self._registrar_control(self.excluida_entry)
         self.excluida_entry.bind("<KeyRelease>", lambda _event: self._actualizar_estado_generar())
+        self.excluida_entry.bind(
+            "<FocusIn>", lambda evento: self._enfocar_fecha(evento, self._excluida_fecha_var)
+        )
+        self.excluida_entry.bind(
+            "<FocusOut>", lambda evento: self._salir_campo_fecha(evento, self.excluida_entry)
+        )
+        ttk.Button(formulario, text="Calendario…", command=lambda: self._elegir_fecha(self._excluida_fecha_var, self.excluida_entry)).grid(row=0, column=2, padx=(6, 0))
         ttk.Label(formulario, text="DD/MM/AAAA", style="Muted.TLabel").grid(
             row=0, column=1, sticky="w"
         )
@@ -1163,13 +1203,23 @@ class VentanaControlBiometrico:
         self.cierre_fecha_entry.grid(row=0, column=0, padx=(0, 5), sticky="w")
         self._registrar_control(self.cierre_fecha_entry)
         self.cierre_fecha_entry.bind("<KeyRelease>", lambda _event: self._actualizar_estado_generar())
+        self.cierre_fecha_entry.bind(
+            "<FocusIn>", lambda evento: self._enfocar_fecha(evento, self._cierre_fecha_var)
+        )
+        self.cierre_fecha_entry.bind(
+            "<FocusOut>", lambda evento: self._salir_campo_fecha(evento, self.cierre_fecha_entry)
+        )
+        ttk.Button(formulario, text="…", width=3, command=lambda: self._elegir_fecha(self._cierre_fecha_var, self.cierre_fecha_entry)).grid(row=0, column=4, padx=(2, 0))
         ttk.Label(formulario, text="DD/MM/AAAA", style="Muted.TLabel").grid(
             row=0, column=1, padx=(0, 8)
         )
-        self.cierre_hora_entry = ttk.Entry(formulario, textvariable=self._cierre_hora_var, width=6)
+        self.cierre_hora_entry = ttk.Combobox(formulario, textvariable=self._cierre_hora_var, width=6, values=tuple(f"{h:02d}:{m:02d}" for h in range(24) for m in range(60)))
         self.cierre_hora_entry.grid(row=0, column=2, padx=(10, 5))
         self._registrar_control(self.cierre_hora_entry)
         self.cierre_hora_entry.bind("<KeyRelease>", lambda _event: self._actualizar_estado_generar())
+        self.cierre_hora_entry.bind("<MouseWheel>", self._desplazar_hora)
+        self.cierre_hora_entry.bind("<Button-4>", lambda evento: self._desplazar_hora(evento, -1))
+        self.cierre_hora_entry.bind("<Button-5>", lambda evento: self._desplazar_hora(evento, 1))
         ttk.Label(formulario, text="HH:MM", style="Muted.TLabel").grid(
             row=0, column=3, padx=(0, 8)
         )
@@ -1225,6 +1275,87 @@ class VentanaControlBiometrico:
 
     def _registrar_control(self, widget):
         self._controles.append(widget)
+
+    def _enfocar_fecha(self, evento, variable):
+        campo = evento.widget
+        if campo in self._campos_fecha_mostrados or campo in self._campos_fecha_activos:
+            return
+        self._campos_fecha_mostrados.add(campo)
+        self.root.after_idle(lambda: self._elegir_fecha(variable, campo))
+
+    def _salir_campo_fecha(self, evento, campo):
+        if campo not in self._campos_fecha_activos:
+            self._campos_fecha_mostrados.discard(campo)
+
+    def _elegir_fecha(self, variable, campo=None):
+        if self._campos_fecha_activos:
+            return
+        if campo is None:
+            campo = self.excluida_entry if variable is self._excluida_fecha_var else self.cierre_fecha_entry
+        self._campos_fecha_mostrados.add(campo)
+        self._campos_fecha_activos.add(campo)
+        ventana = tk.Toplevel(self.root)
+        ventana.title("Elegir fecha")
+        ventana.transient(self.root)
+        try:
+            actual = datetime.strptime(variable.get(), "%d/%m/%Y").date()
+        except ValueError:
+            periodo = self._periodo_var.get().strip()
+            try:
+                mes, anio = map(int, periodo.split("/"))
+                actual = date(anio, mes, 1)
+            except (ValueError, TypeError):
+                actual = date.today()
+        estado = {"anio": actual.year, "mes": actual.month}
+        encabezado = ttk.Frame(ventana, padding=8)
+        encabezado.pack(fill="x")
+        calendario = ttk.Frame(ventana, padding=8)
+        calendario.pack()
+        titulo = ttk.Label(encabezado, anchor="center")
+        titulo.pack(side="left", expand=True, fill="x")
+        def dibujar():
+            for widget in calendario.winfo_children():
+                widget.destroy()
+            meses = ("enero", "febrero", "marzo", "abril", "mayo", "junio",
+                     "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre")
+            titulo.configure(text=f"{meses[estado['mes'] - 1]} {estado['anio']}")
+            for col, dia in enumerate(("Lu", "Ma", "Mi", "Ju", "Vi", "Sá", "Do")):
+                ttk.Label(calendario, text=dia, width=4, anchor="center").grid(row=0, column=col)
+            for fila, semana in enumerate(calendar.monthcalendar(estado["anio"], estado["mes"]), 1):
+                for col, numero in enumerate(semana):
+                    if numero:
+                        ttk.Button(calendario, text=str(numero), width=3,
+                                   command=lambda n=numero: seleccionar(n)).grid(row=fila, column=col, padx=1, pady=1)
+        def mover(delta):
+            indice = estado["anio"] * 12 + estado["mes"] - 1 + delta
+            estado["anio"], cero = divmod(indice, 12)
+            estado["mes"] = cero + 1
+            dibujar()
+        def seleccionar(numero):
+            variable.set(date(estado["anio"], estado["mes"], numero).strftime("%d/%m/%Y"))
+            cerrar()
+            self._actualizar_estado_generar()
+        def cerrar():
+            self._campos_fecha_activos.discard(campo)
+            if ventana.winfo_exists():
+                ventana.destroy()
+        ventana.protocol("WM_DELETE_WINDOW", cerrar)
+        ttk.Button(encabezado, text="‹", width=3, command=lambda: mover(-1)).pack(side="left", before=titulo)
+        ttk.Button(encabezado, text="›", width=3, command=lambda: mover(1)).pack(side="right")
+        dibujar()
+        ventana.grab_set()
+        ventana.focus_set()
+
+    def _desplazar_hora(self, evento, direccion=None):
+        if direccion is None:
+            direccion = -1 if evento.delta > 0 else 1
+        texto = self._cierre_hora_var.get().strip()
+        if re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", texto):
+            hora, minuto = map(int, texto.split(":"))
+            total = (hora * 60 + minuto + direccion) % (24 * 60)
+            self._cierre_hora_var.set(f"{total // 60:02d}:{total % 60:02d}")
+            self._actualizar_estado_generar()
+        return "break"
 
     def _mostrar_guia_excel(self):
         dialogo = tk.Toplevel(self.root)
@@ -1387,6 +1518,9 @@ class VentanaControlBiometrico:
         self.archivo = Path(ruta)
         self._archivo_var.set(self.archivo.name)
         self._inspeccion = None
+        self._alertas_previas = []
+        self._identidades_pendientes = []
+        self._casos_revision_actuales = []
         self._pestana_bio_var.set("")
         self._pestana_horarios_var.set("")
         self._pestana_bio_error_var.set("")
@@ -1400,6 +1534,7 @@ class VentanaControlBiometrico:
         self.reporte_path_var.set("")
         self.boton_abrir.state(["disabled"])
         self._restablecer_panel_ejecucion()
+        self._actualizar_advertencias()
         self._reporte_estado_var.set("Cargando Excel…")
         self._reporte_estado_label.configure(style="Muted.TLabel")
         self._iniciar_inspeccion(self.archivo, inicial=True)
@@ -1459,8 +1594,21 @@ class VentanaControlBiometrico:
             if self._pestana_bio_var.get() and self._pestana_horarios_var.get() and clave(self._pestana_bio_var.get()) == clave(self._pestana_horarios_var.get()):
                 self._pestana_horarios_var.set("")
         self._error_acceso = False
-        self._estado_archivo_var.set("Libro leído. Selecciona las pestañas compatibles para cada función.")
-        self._estado_archivo_label.configure(style="Success.TLabel")
+        filas_invalidas = tuple(
+            fila for titulo, filas in inspeccion.get("fechas_invalidas", {}).items()
+            if clave(titulo) == clave(self._pestana_bio_var.get())
+            for fila in filas
+        )
+        if filas_invalidas:
+            detalle = ", ".join(map(str, filas_invalidas))
+            self._estado_archivo_var.set(
+                f"Revisar archivo: {len(filas_invalidas)} fecha(s) inválida(s) en "
+                f"{self._pestana_bio_var.get()}, fila(s) {detalle}. Esas filas no se usarán; puedes continuar."
+            )
+            self._estado_archivo_label.configure(style="Warning.TLabel")
+        else:
+            self._estado_archivo_var.set("Libro leído. Selecciona las pestañas compatibles para cada función.")
+            self._estado_archivo_label.configure(style="Success.TLabel")
         if (self._cargando_archivo_inicial or primera_deteccion) and not self._periodo_var.get().strip():
             self._periodo_var.set("")
             self._periodo_error_var.set("")
@@ -1548,6 +1696,18 @@ class VentanaControlBiometrico:
         self._validar_selecciones_pestanas()
         if titulo and self._inspeccion["errores_periodo"].get(titulo):
             self._pestana_bio_error_var.set(self._inspeccion["errores_periodo"][titulo])
+        if titulo:
+            filas = self._inspeccion.get("fechas_invalidas", {}).get(titulo, ())
+            if filas:
+                self._estado_archivo_var.set(
+                    f"Revisar archivo: {len(filas)} fecha(s) inválida(s) en {titulo}, "
+                    f"fila(s) {', '.join(map(str, filas))}. Esas filas no se usarán; puedes continuar."
+                )
+                self._estado_archivo_label.configure(style="Warning.TLabel")
+            else:
+                self._estado_archivo_var.set("Libro leído. Selecciona las pestañas compatibles para cada función.")
+                self._estado_archivo_label.configure(style="Success.TLabel")
+        self._actualizar_advertencias()
         self._actualizar_estado_generar()
 
     def _sugerir_periodo(self):
@@ -1837,7 +1997,6 @@ class VentanaControlBiometrico:
             "hoja_horarios": self._info_pestana_seleccionada(
                 "horarios", self._pestana_horarios_var.get()
             )[0],
-            "salida": self.archivo.with_name(f"reporte_{periodo.replace('/', '_')}.xlsx"),
         }
         self._establecer_ocupado(True)
         self._reporte_estado_var.set("Generando reporte…")
@@ -1866,8 +2025,8 @@ class VentanaControlBiometrico:
                 "equivalencias": equivalencias,
                 "hoja_biometrico": entrada["hoja_biometrico"],
                 "hoja_horarios": entrada["hoja_horarios"],
-                "confirmar_coincidencia": lambda nombre_h, nombre_b, cedula: preguntar(
-                    "coincidencia", (nombre_h, nombre_b, cedula)
+                "seleccionar_coincidencia": lambda nombre_h, candidatos: preguntar(
+                    "coincidencia", (nombre_h, candidatos)
                 ),
             }
             try:
@@ -1883,14 +2042,44 @@ class VentanaControlBiometrico:
                     **opciones,
                 )
             resultado = generar(jornadas, entrada["excluidas"], entrada["cierres"])
+            casos = _casos_para_revisar(jornadas, entrada["excluidas"])
             alertas, notas = _preparar_alertas(jornadas, entrada["excluidas"])
+            identidades = []
+            for jornada in jornadas:
+                observacion = clave(jornada.observacion or "")
+                if jornada.revision_sin_fecha and (
+                    "COINCIDENCIA SIN CONFIRMAR" in observacion
+                    or "COINCIDENCIA AMBIGUA" in observacion
+                ):
+                    identidades.append({
+                        "docente": jornada.nombre,
+                        "cedula": jornada.cedula or "—",
+                        "problema": jornada.observacion,
+                        "origen": _origen_horarios(jornada),
+                    })
+            self._preguntas.put(("advertencias", (alertas, identidades, casos), None))
             metricas = _resumen_ejecucion(
                 jornadas, resultado, entrada["excluidas"], alertas, notas
             )
             graficas = _crear_datos_graficas(
                 jornadas, resultado, entrada["excluidas"], entrada["periodo"]
             )
-            exportar(entrada["salida"], entrada["periodo"], resultado)
+            ruta_salida = preguntar("guardar_reporte", entrada)
+            if ruta_salida is None:
+                raise _Cancelado
+            while True:
+                try:
+                    exportar(ruta_salida, entrada["periodo"], resultado)
+                    break
+                except Exception as error_guardado:
+                    reintentar = preguntar(
+                        "error_guardado", (ruta_salida, error_guardado)
+                    )
+                    if not reintentar:
+                        raise _Cancelado
+                    ruta_salida = preguntar("guardar_reporte", entrada)
+                    if ruta_salida is None:
+                        raise _Cancelado
             aviso_configuracion = ""
             if equivalencias != equivalencias_originales:
                 try:
@@ -1900,7 +2089,7 @@ class VentanaControlBiometrico:
             self._preguntas.put(
                 (
                     "resultado",
-                    (entrada["salida"], resultado, aviso_configuracion, metricas, graficas, alertas, notas),
+                    (ruta_salida, resultado, aviso_configuracion, metricas, graficas, alertas, notas),
                     None,
                 )
             )
@@ -1915,52 +2104,160 @@ class VentanaControlBiometrico:
                 tipo, datos, respuesta = self._preguntas.get_nowait()
                 if tipo == "coincidencia":
                     self._dialogo_coincidencia(datos, respuesta)
+                elif tipo == "advertencias":
+                    self._actualizar_advertencias(datos)
                 elif tipo == "anio_origen":
                     self._dialogo_anio(datos, respuesta)
                 elif tipo == "archivo_cargado":
                     self._mostrar_archivo_cargado(*datos)
+                elif tipo == "guardar_reporte":
+                    self._dialogo_guardar_reporte(datos, respuesta)
+                elif tipo == "error_guardado":
+                    ruta, error = datos
+                    reintentar = messagebox.askretrycancel(
+                        "No se pudo guardar el reporte",
+                        f"No se pudo guardar el archivo en:\n{ruta}\n\n{error}\n\n"
+                        "Pulsa Reintentar para elegir otra ruta o Cancelar para terminar sin guardar.",
+                        parent=self.root,
+                    )
+                    respuesta.put(reintentar)
                 elif tipo == "resultado":
                     self._mostrar_resultado(*datos)
                 elif tipo == "error":
                     self._mostrar_error(datos)
                 elif tipo == "cancelado":
                     self._establecer_ocupado(False)
-                    self._reporte_estado_var.set("Proceso cancelado. Puedes ajustar el formulario e intentarlo otra vez.")
+                    self._reporte_estado_var.set(
+                        "Guardado cancelado. No se generó el Excel; puedes volver a pulsar “Generar reporte”."
+                    )
         except queue.Empty:
             pass
         if self.root.winfo_exists():
             self.root.after(100, self._revisar_mensajes)
 
+    def _dialogo_guardar_reporte(self, entrada, respuesta):
+        archivo_fuente = Path(entrada["archivo"])
+        nombre_sugerido = f"reporte_{entrada['periodo'].replace('/', '_')}.xlsx"
+        while True:
+            seleccion = filedialog.asksaveasfilename(
+                parent=self.root,
+                title="Guardar reporte de Control Biométrico",
+                initialdir=str(archivo_fuente.parent),
+                initialfile=nombre_sugerido,
+                defaultextension=".xlsx",
+                filetypes=[("Libro de Excel", "*.xlsx")],
+                confirmoverwrite=True,
+            )
+            if not seleccion:
+                respuesta.put(None)
+                return
+            ruta_salida = Path(seleccion)
+            if _misma_ruta_archivo(ruta_salida, archivo_fuente):
+                messagebox.showerror(
+                    "No se puede reemplazar el Excel fuente",
+                    "El reporte debe guardarse en un archivo distinto al Excel fuente. "
+                    "Elige otro nombre o carpeta.",
+                    parent=self.root,
+                )
+                continue
+            respuesta.put(ruta_salida)
+            return
+
     def _dialogo_coincidencia(self, datos, respuesta):
-        nombre_horario, nombre_biometrico, cedula = datos
+        nombre_horario, candidatos = datos
         dialogo = tk.Toplevel(self.root)
-        dialogo.title("Confirmar docente")
+        dialogo.title("Confirmar coincidencia de nombres")
         dialogo.transient(self.root)
-        dialogo.resizable(False, False)
+        dialogo.geometry("620x390")
+        dialogo.minsize(520, 330)
         dialogo.configure(background=_BLANCO)
         marco = ttk.Frame(dialogo, padding=22)
-        marco.grid(sticky="nsew")
-        ttk.Label(marco, text="Posible coincidencia de docente", font=("Segoe UI Semibold", 12)).grid(
-            row=0, column=0, columnspan=2, sticky="w", pady=(0, 12)
+        marco.pack(fill="both", expand=True)
+        marco.columnconfigure(0, weight=1)
+        marco.rowconfigure(4, weight=1)
+        ttk.Label(
+            marco, text="Posible coincidencia de docente",
+            font=("Segoe UI Semibold", 12),
+        ).grid(row=0, column=0, sticky="w", pady=(0, 12))
+        ttk.Label(marco, text="Nombre en HORARIOS AE", style="Muted.TLabel").grid(
+            row=1, column=0, sticky="w"
         )
-        ttk.Label(marco, text="HORARIOS AE", style="Muted.TLabel").grid(row=1, column=0, sticky="w", padx=(0, 16), pady=3)
-        ttk.Label(marco, text=nombre_horario, wraplength=390).grid(row=1, column=1, sticky="w", pady=3)
-        ttk.Label(marco, text="BIOMETRICO", style="Muted.TLabel").grid(row=2, column=0, sticky="w", padx=(0, 16), pady=3)
-        ttk.Label(marco, text=f"{nombre_biometrico} · Cédula {cedula}", wraplength=390).grid(row=2, column=1, sticky="w", pady=3)
-        ttk.Label(marco, text="Confirma solo si corresponde a la misma persona.", style="Muted.TLabel").grid(
-            row=3, column=0, columnspan=2, sticky="w", pady=(8, 14)
+        ttk.Label(marco, text=nombre_horario, wraplength=540).grid(
+            row=2, column=0, sticky="w", pady=(2, 10)
         )
+        pregunta = (
+            "Selecciona la persona de BIOMETRICO que corresponde:"
+            if len(candidatos) > 1
+            else "Confirma si este registro corresponde a la misma persona:"
+        )
+        ttk.Label(marco, text=pregunta, style="Muted.TLabel").grid(
+            row=3, column=0, sticky="w", pady=(0, 6)
+        )
+        tabla = ttk.Treeview(
+            marco, columns=("nombre", "cedula"), show="headings",
+            height=max(1, min(7, len(candidatos))), selectmode="browse",
+        )
+        tabla.heading("nombre", text="Nombre en BIOMETRICO")
+        tabla.heading("cedula", text="Cédula")
+        tabla.column("nombre", width=360, anchor="w")
+        tabla.column("cedula", width=130, anchor="w", stretch=False)
+        tabla.grid(row=4, column=0, sticky="nsew")
+        for indice, candidato in enumerate(candidatos):
+            tabla.insert(
+                "", "end", iid=str(indice),
+                values=(candidato["nombre"], candidato["cedula"] or "Sin cédula"),
+            )
         acciones = ttk.Frame(marco)
-        acciones.grid(row=4, column=0, columnspan=2, sticky="e")
-        self._instalar_respuesta_dialogo(
-            dialogo,
+        acciones.grid(row=5, column=0, sticky="e", pady=(14, 0))
+
+        def responder(confirmar):
+            seleccion = tabla.selection()
+            candidata = candidatos[int(seleccion[0])] if confirmar and seleccion else None
+            if not respuesta.full():
+                respuesta.put(candidata["identidad"] if candidata else None)
+            dialogo.destroy()
+
+        boton_confirmar = tk.Button(
             acciones,
-            respuesta,
-            ("Confirmar coincidencia", True),
-            ("Dejar pendiente", False),
+            text=("Sí, es la misma persona" if len(candidatos) == 1
+                  else "Usar candidato seleccionado"),
+            command=lambda: responder(True),
+            state=tk.DISABLED,
+            background="#D0D5DD",
+            foreground="#344054",
+            activebackground="#D0D5DD",
+            activeforeground="#344054",
+            disabledforeground="#344054",
+            relief="flat",
+            borderwidth=0,
+            padx=14,
+            pady=8,
+            font=("Segoe UI Semibold", 9),
         )
+        boton_confirmar.pack(side="right")
+        ttk.Button(
+            acciones, text="No relacionar", command=lambda: responder(False)
+        ).pack(side="right", padx=(0, 8))
+
+        def actualizar_confirmacion(_evento=None):
+            seleccionado = bool(tabla.selection())
+            boton_confirmar.configure(
+                state=tk.NORMAL if seleccionado else tk.DISABLED,
+                background=_AZUL if seleccionado else "#D0D5DD",
+                foreground=_BLANCO if seleccionado else "#344054",
+                activebackground=_AZUL_OSCURO if seleccionado else "#D0D5DD",
+                activeforeground=_BLANCO if seleccionado else "#344054",
+                disabledforeground="#344054",
+            )
+
+        tabla.bind("<<TreeviewSelect>>", actualizar_confirmacion)
+        if len(candidatos) == 1:
+            tabla.selection_set("0")
+            actualizar_confirmacion()
+        tabla.bind("<Double-1>", lambda _evento: responder(True) if tabla.selection() else None)
+        dialogo.protocol("WM_DELETE_WINDOW", lambda: responder(False))
         dialogo.grab_set()
-        dialogo.focus_set()
+        tabla.focus_set()
 
     def _dialogo_anio(self, error, respuesta):
         dialogo = tk.Toplevel(self.root)
@@ -2012,110 +2309,6 @@ class VentanaControlBiometrico:
             command=lambda: responder(principal[1]),
         ).pack(side="right")
         dialogo.protocol("WM_DELETE_WINDOW", lambda: responder(secundario[1]))
-
-    def _mostrar_alertas(self):
-        dialogo = tk.Toplevel(self.root)
-        dialogo.title("Alertas del análisis")
-        dialogo.transient(self.root)
-        dialogo.geometry("1050x650")
-        dialogo.minsize(760, 480)
-        marco = ttk.Frame(dialogo, padding=16)
-        marco.pack(fill="both", expand=True)
-        pestañas = ttk.Notebook(marco)
-        pestañas.pack(fill="both", expand=True)
-
-        def formato_fechas(fechas):
-            return ", ".join(_fecha_larga(fecha) for fecha in fechas) or "Sin fecha asociada"
-
-        for titulo, elementos, es_alerta in (
-            ("Por revisar", self._alertas_actuales, True),
-            ("Notas del archivo", self._notas_actuales, False),
-        ):
-            pagina = ttk.Frame(pestañas, padding=10)
-            pagina.columnconfigure(0, weight=1)
-            pagina.rowconfigure(1, weight=1)
-            pestañas.add(pagina, text=titulo)
-            if not elementos:
-                texto = "Sin alertas para revisar." if es_alerta else "El archivo no contiene notas informativas para este período."
-                ttk.Label(pagina, text=texto, style="Muted.TLabel").grid(
-                    row=0, column=0, sticky="w", pady=(0, 10)
-                )
-            else:
-                ttk.Label(
-                    pagina,
-                    text=("Selecciona una fila para ver qué comprobar y su origen." if es_alerta
-                          else "Selecciona una fila para consultar el texto y su ubicación original."),
-                    style="Muted.TLabel",
-                ).grid(row=0, column=0, sticky="w", pady=(0, 8))
-            tabla_marco = ttk.Frame(pagina)
-            tabla_marco.grid(row=1, column=0, sticky="nsew")
-            tabla_marco.columnconfigure(0, weight=1)
-            tabla_marco.rowconfigure(0, weight=1)
-            tabla = ttk.Treeview(
-                tabla_marco, columns=("docente", "cedula", "fechas", "problema"),
-                show="headings", height=8, selectmode="browse",
-            )
-            for columna, etiqueta, ancho in (
-                ("docente", "Docente", 220), ("cedula", "Cédula", 115),
-                ("fechas", "Fecha(s) afectada(s)", 250), ("problema", "Problema / nota", 390),
-            ):
-                tabla.heading(columna, text=etiqueta)
-                tabla.column(columna, width=ancho, anchor="w", stretch=True)
-            vertical = ttk.Scrollbar(tabla_marco, orient="vertical", command=tabla.yview)
-            horizontal = ttk.Scrollbar(tabla_marco, orient="horizontal", command=tabla.xview)
-            tabla.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
-            tabla.grid(row=0, column=0, sticky="nsew")
-            vertical.grid(row=0, column=1, sticky="ns")
-            horizontal.grid(row=1, column=0, sticky="ew")
-            detalle = tk.Text(pagina, height=9, wrap="word", relief="solid", borderwidth=1,
-                              background=_BLANCO, foreground=_TEXTO, font=("Segoe UI", 10),
-                              padx=10, pady=8)
-            detalle.grid(row=2, column=0, sticky="nsew", pady=(10, 0))
-            pagina.rowconfigure(2, weight=1)
-            detalle.insert("1.0", "Selecciona una fila para ver el detalle.")
-            detalle.configure(state="disabled")
-            por_id = {}
-            for indice, elemento in enumerate(elementos):
-                iid = str(indice)
-                fechas = elemento.get("fechas", (elemento.get("fecha"),) if elemento.get("fecha") else ())
-                tabla.insert(
-                    "", "end", iid=iid,
-                    values=(elemento["docente"], elemento.get("cedula", "—"),
-                            formato_fechas(fechas), elemento["problema"]),
-                )
-                por_id[iid] = elemento
-
-            def mostrar_detalle(_evento, tabla=tabla, por_id=por_id, detalle=detalle, es_alerta=es_alerta):
-                seleccion = tabla.selection()
-                if not seleccion:
-                    return
-                elemento = por_id[seleccion[0]]
-                fechas = elemento.get("fechas", (elemento.get("fecha"),) if elemento.get("fecha") else ())
-                lineas = [
-                    f"Docente: {elemento['docente']}",
-                    f"Cédula: {elemento.get('cedula', '—')}",
-                    f"Fecha(s): {formato_fechas(fechas)}",
-                    f"Problema: {elemento['problema']}",
-                ]
-                if es_alerta:
-                    lineas.extend((
-                        f"Qué debe verificar: {elemento['verificar']}",
-                        f"Origen del Excel: {elemento['origen']}",
-                        f"Cálculo no evaluado: {elemento['calculo']}",
-                    ))
-                else:
-                    lineas.append(f"Origen del Excel: {elemento['origen']}")
-                detalle.configure(state="normal")
-                detalle.delete("1.0", "end")
-                detalle.insert("1.0", "\n".join(lineas))
-                detalle.configure(state="disabled")
-
-            tabla.bind("<<TreeviewSelect>>", mostrar_detalle)
-            if elementos:
-                primero = tabla.get_children()[0]
-                tabla.selection_set(primero)
-                mostrar_detalle(None, tabla, por_id, detalle, es_alerta)
-        dialogo.focus_set()
 
     def _mostrar_resultado(self, ruta, filas, aviso, metricas, graficas, alertas, notas):
         self._establecer_ocupado(False)

@@ -291,7 +291,7 @@ def _seleccionar_anio_origen(mes, anio, periodos, anio_origen_confirmado):
 
 def cargar(
     ruta, periodo, anio_origen_confirmado=None, *,
-    equivalencias=None, confirmar_coincidencia=None,
+    equivalencias=None, confirmar_coincidencia=None, seleccionar_coincidencia=None,
     hoja_biometrico="BIOMETRICO", hoja_horarios="HORARIOS AE",
 ):
     mes, anio = _periodo(periodo)
@@ -381,9 +381,8 @@ def cargar(
                 continue
             fecha_origen = fecha(valor_fecha)
             if fecha_origen is None:
-                raise ValueError(
-                    f"No se pudo interpretar la fecha en BIOMETRICO, fila {numero}"
-                )
+                # Una fecha ilegible no invalida el resto del libro.
+                continue
             periodos_detectados.add((fecha_origen.year, fecha_origen.month))
             nombre_texto = str(valor_nombre).strip() if valor_nombre else ""
             nombre_clave = clave(nombre_texto)
@@ -417,6 +416,7 @@ def cargar(
         )
         biomarcaciones = defaultdict(list)
         nombres_por_cedula = defaultdict(set)
+        nombres_por_identidad = defaultdict(set)
         for fila in filas_biometricas:
             fecha_origen = fila["fecha_origen"]
             if (fecha_origen.year, fecha_origen.month) != (anio_origen, mes):
@@ -425,6 +425,8 @@ def cargar(
             fila["fecha"] = fecha_objetivo
             if fila["cedula"] and fila["nombre"]:
                 nombres_por_cedula[fila["cedula"]].add(fila["nombre"])
+            if fila["nombre"]:
+                nombres_por_identidad[fila["identidad"]].add(fila["nombre"])
             biomarcaciones[(fila["identidad"], fecha_objetivo)].append(fila)
 
         candidatos_por_horario = {
@@ -439,6 +441,8 @@ def cargar(
             candidatos_por_horario, nombres_horario, nombres_por_cedula,
             equivalencias if equivalencias is not None else {},
             confirmar_coincidencia,
+            seleccionar_coincidencia,
+            nombres_por_identidad,
         )
 
         jornadas = []
@@ -626,6 +630,10 @@ def cargar(
                         " | ".join(justificaciones),
                         hoja_biometrico=biometrico.title,
                         filas_biometricas=tuple(registro["fila"] for registro in registros),
+                        marcas_fuente=tuple(
+                            f"fila {registro['fila']}: entrada {registro['entrada'] or '—'}, salida {registro['salida'] or '—'}"
+                            for registro in registros
+                        ),
                         hoja_horarios=horarios.title,
                         fila_horario=fila_horario,
                         celda_entrada_horario=f"{get_column_letter(columna_entrada + 1)}{fila_horario}",
@@ -654,6 +662,7 @@ def inspeccionar_libro(ruta):
         compatibles = {"biometrico": {}, "horarios": {}}
         periodos_por_hoja = {}
         errores_periodo = {}
+        fechas_invalidas = {}
         for hoja in libro.worksheets:
             fila_b, faltantes_b = _encabezados_disponibles(hoja, ENCABEZADOS_BIOMETRICO)
             compatibles["biometrico"][hoja.title] = {"fila": fila_b, "faltantes": faltantes_b}
@@ -663,6 +672,7 @@ def inspeccionar_libro(ruta):
                 continue
             _, indices = _localizar_encabezados(hoja, ENCABEZADOS_BIOMETRICO)
             periodos = set()
+            filas_fecha_invalida = []
             try:
                 for numero, fila in enumerate(hoja.iter_rows(min_row=fila_b + 1, values_only=True), fila_b + 1):
                     relevantes = tuple(fila[indices[clave(nombre)]] for nombre in ENCABEZADOS_BIOMETRICO)
@@ -670,16 +680,20 @@ def inspeccionar_libro(ruta):
                         continue
                     fecha_biometrica = fecha(relevantes[2])
                     if fecha_biometrica is None:
-                        raise ValueError(f"No se pudo interpretar una fecha en la fila {numero}.")
+                        filas_fecha_invalida.append(numero)
+                        continue
                     periodos.add((fecha_biometrica.year, fecha_biometrica.month))
                 periodos_por_hoja[hoja.title] = tuple(f"{mes:02d}/{anio}" for anio, mes in sorted(periodos))
             except ValueError as error:
                 errores_periodo[hoja.title] = str(error)
+            if filas_fecha_invalida:
+                fechas_invalidas[hoja.title] = tuple(filas_fecha_invalida)
         return {
             "hojas": tuple(hoja.title for hoja in libro.worksheets),
             "compatibles": compatibles,
             "periodos_por_hoja": periodos_por_hoja,
             "errores_periodo": errores_periodo,
+            "fechas_invalidas": fechas_invalidas,
         }
     finally:
         libro.close()

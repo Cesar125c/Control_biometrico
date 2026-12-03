@@ -28,3 +28,4 @@ class Jornada:
     celda_salida_horario: str = ""
     entrada_original: str = ""
     salida_original: str = ""
+    marcas_fuente: tuple = ()

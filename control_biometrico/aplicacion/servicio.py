@@ -84,9 +84,7 @@ def generar(jornadas, fechas_excluidas=frozenset(), salidas_excepcionales=None):
 
         minutos = horas_extra.analizar(jornada)
         if minutos:
-            detalle = (
-                f"{minutos} min posteriores al horario; pendiente de validación"
-            )
+            detalle = f"{minutos} min de horas extra"
             fila["horas_extra"].append(f"{dia}: {detalle}")
             fila["horas_extra_minutos"] += minutos
 
