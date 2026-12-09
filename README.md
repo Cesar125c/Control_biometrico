@@ -14,9 +14,12 @@ El libro de entrada debe conservar las hojas `BIOMETRICO` y `HORARIOS AE`.
 El lector busca los encabezados originales:
 
 - `BIOMETRICO`: `3. Apellidos y nombres`, `4. Cedula`, `7. Fecha`,
-  `8. Marc/Ent`, `9. Marc/Sal`, `9. Observaciones` y `10. Justificación`.
-- `HORARIOS AE`: `Docente`, `Dia`, `Hora de entrada`, `Hora de salida` y
-  `Feriados`. La hoja `DOCENTES` es un catálogo y no crea turnos.
+  `8. Marc/Ent` y `9. Marc/Sal`. `9. Observaciones` y `10. Justificación`
+  son opcionales. Los encabezados se detectan por nombre, aunque cambien de
+  fila u orden, admitiendo alias normalizados para nombres, cédulas, fechas y
+  marcaciones.
+- `HORARIOS AE`: `Docente`, `Dia`, `Hora de entrada` y `Hora de salida`;
+  `Feriados` es opcional. La hoja `DOCENTES` es un catálogo y no crea turnos.
 
 Los días esperados se obtienen de los días declarados para cada docente en
 `HORARIOS AE`. Las marcaciones repetidas de una misma persona y fecha se
@@ -32,6 +35,26 @@ del archivo biométrico se conservan en la columna de revisión.
 El Excel de salida contiene pestañas separadas `Marcaciones`, `Atrasos`,
 `Salidas anticipadas` y `Horas extra`, con filtros y acumulados de tiempo que
 pueden superar 24 horas.
+
+Cuando el archivo incluye `DEDICACION` con sus columnas interpretables, se añade
+la pestaña `Cumplimiento de horas`. Calcula horas planificadas, justificadas,
+por cumplir, trabajadas y faltantes. La duración trabajada usa el intervalo real
+de marcaciones válidas elegibles, sin limitarlo al horario asignado. Se permite
+compensar duración entre días laborables elegibles de la misma semana, nunca
+entre semanas; el faltante mensual suma los faltantes semanales. Excedentes y
+tiempos no elegibles se mantienen separados. `Novedades semanales` muestra solo
+semanas con faltantes o validaciones pendientes. Las observaciones informativas
+por sí solas no crean permisos. Los permisos ambiguos quedan pendientes.
+El reporte mide duración semanal registrada; no mide puntualidad ni concede
+autorización institucional de horas adicionales. Si el módulo nuevo falla o falta
+`DEDICACION`, se informa el motivo y se conservan las cuatro pestañas anteriores;
+el libro fuente no se modifica.
+
+La pestaña de cumplimiento tiene nueve columnas: identificación, nombre,
+dedicación semanal, horas justificadas, horas por cumplir, horas trabajadas,
+horas faltantes, novedades semanales y observaciones.
+
+Las pruebas sintéticas se ejecutan con `python -m unittest discover -s tests -v`.
 
 ## Excepciones del período
 

@@ -22,6 +22,41 @@ ENCABEZADOS_BIOMETRICO = (
 ENCABEZADOS_HORARIOS = (
     "Docente", "Dia", "Hora de entrada", "Hora de salida", "Feriados",
 )
+REQUERIDOS_BIOMETRICO = ENCABEZADOS_BIOMETRICO[:5]
+REQUERIDOS_HORARIOS = ENCABEZADOS_HORARIOS[:4]
+ENCABEZADOS_DEDICACION = ("Identificacion", "Apellidos y nombres", "Descripcion", "Horas devengar")
+ENCABEZADOS_PERMISOS = (
+    "3. Apellidos y nombres", "4. Cedula", "7. Fecha", "9. Observaciones",
+    "CCV", "SCV", "10. Justificacion",
+)
+
+_ALIAS_ENCABEZADOS = {
+    "BIOMETRICO": {
+        clave("3. Apellidos y nombres"): ("3. Apellidos y nombres", "Apellidos y nombres", "Nombre completo"),
+        clave("4. Cedula"): ("4. Cedula", "Cedula", "Identificacion", "Numero de cedula", "Nro de cedula"),
+        clave("7. Fecha"): ("7. Fecha", "Fecha", "Fecha de marcacion", "Fecha biometrica"),
+        clave("8. Marc/Ent"): ("8. Marc/Ent", "Marc/Ent", "Entrada", "Hora de entrada real"),
+        clave("9. Marc/Sal"): ("9. Marc/Sal", "Marc/Sal", "Salida", "Hora de salida real"),
+        clave("9. Observaciones"): ("9. Observaciones", "Observaciones"),
+        clave("10. Justificacion"): ("10. Justificacion", "Justificacion"),
+        clave("CCV"): ("CCV", "Con cargo a vacaciones", "Con cargo a vacacion"),
+        clave("SCV"): ("SCV", "Sin cargo a vacaciones", "Sin cargo a vacacion"),
+    },
+    "HORARIOS": {
+        clave("Docente"): ("Docente", "Apellidos y nombres", "Nombre completo"),
+        clave("Cedula"): ("Cedula", "Identificacion", "Numero de cedula", "Nro de cedula"),
+        clave("Dia"): ("Dia", "Dia de semana"),
+        clave("Hora de entrada"): ("Hora de entrada", "Hora entrada", "Entrada programada"),
+        clave("Hora de salida"): ("Hora de salida", "Hora salida", "Salida programada"),
+        clave("Feriados"): ("Feriados", "Fechas excluidas"),
+    },
+    "DEDICACION": {
+        clave("Identificacion"): ("Identificacion", "Cedula", "Numero de cedula", "Nro de cedula"),
+        clave("Apellidos y nombres"): ("Apellidos y nombres", "Nombre completo", "Docente"),
+        clave("Descripcion"): ("Descripcion", "Tipo de dedicacion", "Jornada"),
+        clave("Horas devengar"): ("Horas devengar", "Horas semanales", "Horas de dedicacion"),
+    },
+}
 
 
 class PeriodoSinRegistrosError(ValueError):
@@ -117,37 +152,84 @@ def _periodo(periodo):
     return mes, anio
 
 
-def _localizar_encabezados(hoja, encabezados):
-    for numero, fila in enumerate(hoja.iter_rows(values_only=True), 1):
-        indices = {
-            clave(valor): indice
-            for indice, valor in enumerate(fila)
-            if valor is not None
-        }
-        if all(clave(nombre) in indices for nombre in encabezados):
-            return numero, indices
-    raise ValueError(
-        f"Faltan encabezados en la hoja {hoja.title}: "
-        + ", ".join(sorted(faltantes, key=clave))
-    )
+def _rol_encabezados(encabezados):
+    claves = {clave(x) for x in encabezados}
+    if clave("7. Fecha") in claves:
+        return "BIOMETRICO"
+    if clave("Horas devengar") in claves:
+        return "DEDICACION"
+    return "HORARIOS"
 
 
-def _encabezados_disponibles(hoja, encabezados):
-    esperados = {clave(nombre): nombre for nombre in encabezados}
+def _indices_fila(fila, encabezados, rol):
+    aliases = _ALIAS_ENCABEZADOS[rol]
+    indices = {}
+    duplicados = {}
+    campos = list(encabezados)
+    if rol == "HORARIOS" and clave("Cedula") not in {clave(x) for x in campos}:
+        campos.append("Cedula")
+    if rol == "BIOMETRICO":
+        campos.extend(x for x in ("CCV", "SCV") if clave(x) not in {clave(c) for c in campos})
+    for indice, valor in enumerate(fila):
+        if valor is None:
+            continue
+        normalizado = clave(valor)
+        for nombre in campos:
+            canonico = clave(nombre)
+            opciones = aliases.get(canonico, (nombre,))
+            if normalizado in {clave(opcion) for opcion in opciones}:
+                if canonico in indices:
+                    duplicados.setdefault(canonico, [indices[canonico]]).append(indice)
+                else:
+                    indices[canonico] = indice
+    return indices, duplicados
+
+
+def _localizar_encabezados(hoja, encabezados, requeridos=None):
+    requeridos = tuple(requeridos or encabezados)
+    rol = _rol_encabezados(encabezados)
+    candidatos = []
+    duplicados_encabezado = []
     for numero, fila in enumerate(hoja.iter_rows(values_only=True), 1):
-        encontrados = {clave(valor) for valor in fila if valor is not None}
-        if set(esperados).issubset(encontrados):
+        indices, duplicados = _indices_fila(fila, encabezados, rol)
+        if all(clave(nombre) in indices for nombre in requeridos):
+            if duplicados:
+                duplicados_encabezado.append((numero, duplicados))
+            else:
+                candidatos.append((numero, indices, len(indices)))
+    if duplicados_encabezado:
+        numero, duplicados = duplicados_encabezado[0]
+        raise ValueError(f"Encabezados duplicados o ambiguos en {hoja.title}, fila {numero}: " + ", ".join(duplicados))
+    if candidatos:
+        max_campos = max(c[2] for c in candidatos)
+        mejores = [c for c in candidatos if c[2] == max_campos]
+        if len(mejores) != 1:
+            raise ValueError(f"Hay varias filas candidatas para encabezados en {hoja.title}; revise la estructura.")
+        return mejores[0][0], mejores[0][1]
+    faltantes = [nombre for nombre in requeridos if clave(nombre) not in {
+        clave(opcion) for fila in hoja.iter_rows(values_only=True) for valor in fila if valor is not None
+        for opcion in (valor,)
+    }]
+    raise ValueError(f"Faltan encabezados en la hoja {hoja.title}: " + ", ".join(faltantes or requeridos))
+
+
+def _encabezados_disponibles(hoja, encabezados, requeridos=None):
+    requeridos = tuple(requeridos or encabezados)
+    rol = _rol_encabezados(encabezados)
+    faltantes_globales = {clave(nombre) for nombre in requeridos}
+    for numero, fila in enumerate(hoja.iter_rows(values_only=True), 1):
+        indices, duplicados = _indices_fila(fila, encabezados, rol)
+        faltantes = tuple(nombre for nombre in requeridos if clave(nombre) not in indices)
+        if all(clave(nombre) in indices for nombre in requeridos) and not duplicados:
             return numero, ()
-    encontrados = {
-        clave(valor)
-        for fila in hoja.iter_rows(values_only=True)
-        for valor in fila
-        if valor is not None
-    }
-    return None, tuple(
-        nombre for normalizado, nombre in esperados.items()
-        if normalizado not in encontrados
-    )
+        if duplicados:
+            return None, ("Encabezados duplicados o ambiguos: " + ", ".join(duplicados),)
+        if not faltantes and not duplicados:
+            return numero, ()
+        if len(faltantes) < len(faltantes_globales):
+            faltantes_globales = {clave(x) for x in faltantes}
+    esperados = {clave(nombre): nombre for nombre in requeridos}
+    return None, tuple(esperados[k] for k in esperados if k in faltantes_globales)
 
 
 def _resolver_hoja(libro, nombre):
@@ -172,12 +254,19 @@ def _dia_semana(valor):
 
 
 def _texto_cedula(valor):
+    formato = getattr(valor, "number_format", "")
+    if hasattr(valor, "value"):
+        valor = valor.value
     if valor is None:
         return ""
     if isinstance(valor, float) and valor.is_integer():
-        return str(int(valor))
+        texto = str(int(valor))
+        mascara = formato.split(";")[0]
+        return texto.zfill(len(mascara)) if re.fullmatch(r"0+", mascara) else texto
     if isinstance(valor, int):
-        return str(valor)
+        texto = str(valor)
+        mascara = formato.split(";")[0]
+        return texto.zfill(len(mascara)) if re.fullmatch(r"0+", mascara) else texto
     return str(valor).strip()
 
 
@@ -301,8 +390,8 @@ def cargar(
         horarios = _resolver_hoja(libro, hoja_horarios)
         if biometrico is horarios:
             raise ValueError("Las pestañas de timbradas y horarios deben ser distintas.")
-        fila_b, indices_b = _localizar_encabezados(biometrico, ENCABEZADOS_BIOMETRICO)
-        fila_h, indices_h = _localizar_encabezados(horarios, ENCABEZADOS_HORARIOS)
+        fila_b, indices_b = _localizar_encabezados(biometrico, ENCABEZADOS_BIOMETRICO, REQUERIDOS_BIOMETRICO)
+        fila_h, indices_h = _localizar_encabezados(horarios, ENCABEZADOS_HORARIOS, REQUERIDOS_HORARIOS)
         indice = lambda indices, nombre: indices[clave(nombre)]
 
         indice_cedula_h = next(
@@ -319,7 +408,7 @@ def cargar(
             ),
             None,
         )
-        indice_feriados = indices_h[clave("Feriados")]
+        indice_feriados = indices_h.get(clave("Feriados"))
         feriados = _leer_feriados(horarios, fila_h, indice_feriados, mes, anio)
 
         horarios_por_persona = defaultdict(lambda: defaultdict(dict))
@@ -328,10 +417,10 @@ def cargar(
         columna_entrada = indice(indices_h, "Hora de entrada")
         columna_salida = indice(indices_h, "Hora de salida")
         for numero, fila in enumerate(
-            horarios.iter_rows(min_row=fila_h + 1, values_only=True), fila_h + 1
+            horarios.iter_rows(min_row=fila_h + 1), fila_h + 1
         ):
-            nombre = fila[indice(indices_h, "Docente")]
-            dia = fila[indice(indices_h, "Dia")]
+            nombre = fila[indice(indices_h, "Docente")].value
+            dia = fila[indice(indices_h, "Dia")].value
             cedula = (
                 _texto_cedula(fila[indice_cedula_h])
                 if indice_cedula_h is not None
@@ -342,8 +431,8 @@ def cargar(
             if not persona and not cedula or not dia_normalizado:
                 continue
             identidad = (persona, cedula)
-            entrada = hora(fila[indice(indices_h, "Hora de entrada")])
-            salida = hora(fila[columna_salida])
+            entrada = hora(fila[indice(indices_h, "Hora de entrada")].value)
+            salida = hora(fila[columna_salida].value)
             horarios_por_persona[identidad][dia_normalizado].setdefault(
                 (entrada, salida), numero
             )
@@ -357,15 +446,15 @@ def cargar(
         bio_identidades_por_nombre = defaultdict(set)
         identidades_biometricas = set()
         for numero, fila in enumerate(
-            biometrico.iter_rows(min_row=fila_b + 1, values_only=True), fila_b + 1
+            biometrico.iter_rows(min_row=fila_b + 1), fila_b + 1
         ):
-            valor_fecha = fila[indice(indices_b, "7. Fecha")]
-            valor_nombre = fila[indice(indices_b, "3. Apellidos y nombres")]
+            valor_fecha = fila[indice(indices_b, "7. Fecha")].value
+            valor_nombre = fila[indice(indices_b, "3. Apellidos y nombres")].value
             valor_cedula = fila[indice(indices_b, "4. Cedula")]
-            valor_entrada = fila[indice(indices_b, "8. Marc/Ent")]
-            valor_salida = fila[indice(indices_b, "9. Marc/Sal")]
-            valor_observacion = fila[indice(indices_b, "9. Observaciones")]
-            valor_justificacion = fila[indice(indices_b, "10. Justificacion")]
+            valor_entrada = fila[indice(indices_b, "8. Marc/Ent")].value
+            valor_salida = fila[indice(indices_b, "9. Marc/Sal")].value
+            valor_observacion = fila[indices_b[clave("9. Observaciones")]].value if clave("9. Observaciones") in indices_b else None
+            valor_justificacion = fila[indices_b[clave("10. Justificacion")]].value if clave("10. Justificacion") in indices_b else None
             if all(
                 _vacio(valor)
                 for valor in (
@@ -664,18 +753,18 @@ def inspeccionar_libro(ruta):
         errores_periodo = {}
         fechas_invalidas = {}
         for hoja in libro.worksheets:
-            fila_b, faltantes_b = _encabezados_disponibles(hoja, ENCABEZADOS_BIOMETRICO)
+            fila_b, faltantes_b = _encabezados_disponibles(hoja, ENCABEZADOS_BIOMETRICO, REQUERIDOS_BIOMETRICO)
             compatibles["biometrico"][hoja.title] = {"fila": fila_b, "faltantes": faltantes_b}
-            fila_h, faltantes_h = _encabezados_disponibles(hoja, ENCABEZADOS_HORARIOS)
+            fila_h, faltantes_h = _encabezados_disponibles(hoja, ENCABEZADOS_HORARIOS, REQUERIDOS_HORARIOS)
             compatibles["horarios"][hoja.title] = {"fila": fila_h, "faltantes": faltantes_h}
             if fila_b is None:
                 continue
-            _, indices = _localizar_encabezados(hoja, ENCABEZADOS_BIOMETRICO)
+            _, indices = _localizar_encabezados(hoja, ENCABEZADOS_BIOMETRICO, REQUERIDOS_BIOMETRICO)
             periodos = set()
             filas_fecha_invalida = []
             try:
                 for numero, fila in enumerate(hoja.iter_rows(min_row=fila_b + 1, values_only=True), fila_b + 1):
-                    relevantes = tuple(fila[indices[clave(nombre)]] for nombre in ENCABEZADOS_BIOMETRICO)
+                    relevantes = tuple(fila[indices[clave(nombre)]] for nombre in REQUERIDOS_BIOMETRICO)
                     if all(_vacio(valor) for valor in relevantes):
                         continue
                     fecha_biometrica = fecha(relevantes[2])

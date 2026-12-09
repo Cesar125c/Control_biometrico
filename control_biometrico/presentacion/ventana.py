@@ -25,6 +25,7 @@ from control_biometrico.infraestructura.lector_excel import (
     inspeccionar_libro,
 )
 from control_biometrico.infraestructura.reporte import exportar
+from control_biometrico.analisis.cumplimiento_horas import calcular as calcular_cumplimiento
 
 
 _FONDO = "#F2F4F7"
@@ -1372,8 +1373,8 @@ class VentanaControlBiometrico:
             contenedor,
             text=(
                 "Usa un libro Excel por mes. Los nombres de las pestañas pueden variar; "
-                "el lector valida sus encabezados. Las columnas obligatorias deben aparecer "
-                "juntas en una fila, aunque esa fila no sea la primera."
+                "el lector valida sus encabezados. Los encabezados requeridos deben aparecer "
+                "juntos en una fila, aunque no sea la primera. Observaciones, justificación y feriados son opcionales."
             ),
             wraplength=980,
             justify="left",
@@ -1388,13 +1389,13 @@ class VentanaControlBiometrico:
             "7. Fecha": ("Obligatoria", "Fecha real de la jornada; determina el período del reporte.", "02/03/2026"),
             "8. Marc/Ent": ("Obligatoria", "Timbre de entrada. Puede estar vacío si no se marcó.", "07:51"),
             "9. Marc/Sal": ("Obligatoria", "Timbre de salida. Puede estar vacío si no se marcó.", "16:05"),
-            "9. Observaciones": ("Obligatoria", "Texto informativo asociado al registro; la celda puede estar vacía.", "—"),
-            "10. Justificacion": ("Obligatoria", "Justificación asociada al registro; la celda puede estar vacía.", "—"),
+            "9. Observaciones": ("Opcional", "Texto informativo asociado al registro.", "—"),
+            "10. Justificacion": ("Opcional", "Justificación asociada al registro.", "—"),
             "Docente": ("Obligatoria", "Nombre que se cruza con BIOMETRICO.", "Docente de ejemplo"),
             "Dia": ("Obligatoria", "Día de semana del turno; se compara en español.", "LUNES"),
             "Hora de entrada": ("Obligatoria", "Hora programada de entrada; puede quedar vacía, pero se marcará el horario para revisión.", "08:00"),
             "Hora de salida": ("Obligatoria", "Hora programada de salida; puede quedar vacía, pero se marcará el horario para revisión.", "16:00"),
-            "Feriados": ("Obligatoria", "Columna de feriados; sus celdas pueden estar vacías.", "—"),
+            "Feriados": ("Opcional", "Fechas de feriado configuradas en el horario.", "—"),
         }
 
         def agregar_pestaña(titulo, encabezados, ejemplo, opcional=()):
@@ -1434,8 +1435,8 @@ class VentanaControlBiometrico:
             ttk.Label(
                 pagina,
                 text=(
-                    "Los nombres de encabezado no distinguen mayúsculas, tildes ni espacios repetidos. "
-                    "Las columnas de observaciones y justificación son obligatorias, aunque sus celdas pueden estar vacías."
+                    "Los encabezados se reconocen sin distinguir mayúsculas, tildes ni espacios repetidos. "
+                    "Observaciones y Justificación son opcionales; cuando existen, sus valores pueden quedar vacíos."
                     if titulo == "Timbradas" else
                     "Las horas pueden estar vacías en una fila; si falta una, el análisis generará una alerta de horario incompleto. "
                     "Si ambas están vacías, ese día no crea un turno."
@@ -2042,6 +2043,20 @@ class VentanaControlBiometrico:
                     **opciones,
                 )
             resultado = generar(jornadas, entrada["excluidas"], entrada["cierres"])
+            cumplimiento = None
+            aviso_cumplimiento = ""
+            try:
+                cumplimiento = calcular_cumplimiento(
+                    entrada["archivo"], entrada["periodo"], jornadas,
+                    entrada["excluidas"], entrada["cierres"],
+                    entrada["hoja_horarios"],
+                    entrada["hoja_biometrico"],
+                )
+            except Exception as error_cumplimiento:
+                aviso_cumplimiento = (
+                    "No se generó Cumplimiento de horas; los cuatro reportes "
+                    f"anteriores se conservaron. Detalle: {error_cumplimiento}"
+                )
             casos = _casos_para_revisar(jornadas, entrada["excluidas"])
             alertas, notas = _preparar_alertas(jornadas, entrada["excluidas"])
             identidades = []
@@ -2069,9 +2084,23 @@ class VentanaControlBiometrico:
                 raise _Cancelado
             while True:
                 try:
-                    exportar(ruta_salida, entrada["periodo"], resultado)
+                    exportar(ruta_salida, entrada["periodo"], resultado, cumplimiento)
                     break
                 except Exception as error_guardado:
+                    if cumplimiento is not None:
+                        try:
+                            exportar(ruta_salida, entrada["periodo"], resultado)
+                            cumplimiento = None
+                            aviso_fallback = (
+                                "No se pudo escribir Cumplimiento de horas; se guardaron "
+                                f"los cuatro reportes anteriores. Detalle: {error_guardado}"
+                            )
+                            aviso_cumplimiento = " ".join(
+                                parte for parte in (aviso_cumplimiento, aviso_fallback) if parte
+                            )
+                            break
+                        except Exception:
+                            pass
                     reintentar = preguntar(
                         "error_guardado", (ruta_salida, error_guardado)
                     )
@@ -2080,7 +2109,7 @@ class VentanaControlBiometrico:
                     ruta_salida = preguntar("guardar_reporte", entrada)
                     if ruta_salida is None:
                         raise _Cancelado
-            aviso_configuracion = ""
+            aviso_configuracion = aviso_cumplimiento
             if equivalencias != equivalencias_originales:
                 try:
                     guardar_equivalencias(equivalencias_ruta, equivalencias)
