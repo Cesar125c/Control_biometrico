@@ -5,6 +5,7 @@ from control_biometrico.analisis import (
     salidas_anticipadas,
 )
 from control_biometrico.dominio.nombres import clave
+from control_biometrico.dominio.modelos import evaluar_jornada
 
 
 def generar(jornadas, fechas_excluidas=frozenset(), salidas_excepcionales=None):
@@ -36,7 +37,10 @@ def generar(jornadas, fechas_excluidas=frozenset(), salidas_excepcionales=None):
         fila = agrupado[identidad]
         dia = jornada.fecha.strftime("%d/%m/%Y")
 
-        faltantes = marcaciones.analizar(jornada)
+        corte = salidas_excepcionales.get(jornada.fecha)
+        estado = evaluar_jornada(jornada, fechas_excluidas, corte)
+
+        faltantes = marcaciones.analizar(jornada, estado)
         if faltantes:
             fila["faltantes_marcacion"].extend(
                 f"{dia}: {texto}" for texto in faltantes
@@ -62,22 +66,17 @@ def generar(jornadas, fechas_excluidas=frozenset(), salidas_excepcionales=None):
                     fila["casos_revision"].append(detalle)
                     fila["revision_vista"].add(detalle)
 
-        minutos = atrasos.analizar(jornada)
+        minutos = atrasos.analizar(jornada, estado)
         if minutos:
             fila["atrasos"].append(f"{dia}: {minutos} min de atraso")
             fila["atrasos_minutos"] += minutos
 
-        corte = salidas_excepcionales.get(jornada.fecha)
-        corte_aplicable = corte
-        if corte_aplicable is not None and not (
-            jornada.entrada_programada is not None
-            and jornada.salida_programada is not None
-            and jornada.entrada_programada
-            < corte_aplicable
-            < jornada.salida_programada
-        ):
-            corte_aplicable = None
-        minutos = salidas_anticipadas.analizar(jornada, corte_aplicable)
+        corte_aplicable = (
+            estado.salida_exigible
+            if estado.estado == "reducida"
+            else None
+        )
+        minutos = salidas_anticipadas.analizar(jornada, corte_aplicable, estado)
         if minutos:
             fila["salidas"].append(f"{dia}: {minutos} min de salida anticipada")
             fila["salidas_minutos"] += minutos

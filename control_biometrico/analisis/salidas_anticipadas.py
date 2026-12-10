@@ -1,7 +1,9 @@
 from datetime import datetime
 
 
-def analizar(jornada, salida_excepcional=None):
+def analizar(jornada, salida_excepcional=None, estado_jornada=None):
+    if estado_jornada is not None and estado_jornada.estado in ("excluida", "suspendida"):
+        return 0
     if (
         jornada.duplicada
         or jornada.salida_invalida

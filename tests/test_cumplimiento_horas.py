@@ -1036,6 +1036,108 @@ class CumplimientoHorasTests(unittest.TestCase):
         self.assertEqual((filas[3][3], filas[3][4]), (None, None))
         libro.close()
 
+    def test_suspension_anterior_a_entrada_suprime_incidencias(self):
+        fecha = date(2026, 3, 18)
+        jornadas = [Jornada("00123", "DOCENTE UNO", fecha, time(13), time(21), time(12, 38), time(13, 35))]
+        filas = generar(jornadas, salidas_excepcionales={fecha: time(12)})
+        self.assertEqual(filas["Marcaciones"], [])
+        self.assertEqual(filas["Atrasos"], [])
+        self.assertEqual(filas["Salidas anticipadas"], [])
+
+    def test_suspension_igual_a_entrada_suprime_incidencias(self):
+        fecha = date(2026, 3, 18)
+        jornadas = [Jornada("00123", "DOCENTE UNO", fecha, time(12), time(20), time(12), time(13, 30))]
+        filas = generar(jornadas, salidas_excepcionales={fecha: time(12)})
+        self.assertEqual(filas["Marcaciones"], [])
+        self.assertEqual(filas["Atrasos"], [])
+        self.assertEqual(filas["Salidas anticipadas"], [])
+
+    def test_suspension_sin_marcaciones_no_reporta_faltantes(self):
+        fecha = date(2026, 3, 18)
+        jornadas = [Jornada("00123", "DOCENTE UNO", fecha, time(15), time(21), None, None)]
+        filas = generar(jornadas, salidas_excepcionales={fecha: time(12)})
+        self.assertEqual(filas["Marcaciones"], [])
+        self.assertEqual(filas["Atrasos"], [])
+        self.assertEqual(filas["Salidas anticipadas"], [])
+
+    def test_suspension_parcial_sin_marcaciones_conserva_faltantes(self):
+        fecha = date(2026, 3, 18)
+        jornadas = [Jornada("00123", "DOCENTE UNO", fecha, time(7), time(15), None, None)]
+        filas = generar(jornadas, salidas_excepcionales={fecha: time(12)})
+        self.assertEqual(len(filas["Marcaciones"]), 1)
+        self.assertIn("Sin entrada ni salida", filas["Marcaciones"][0]["detalle_timbres_faltantes"][0])
+
+    def test_suspension_parcial_calcula_atraso_y_salida_anticipada_reales(self):
+        fecha = date(2026, 3, 18)
+        jornadas = [Jornada("00123", "DOCENTE UNO", fecha, time(8), time(16), time(8, 10), time(11, 30))]
+        filas = generar(jornadas, salidas_excepcionales={fecha: time(12)})
+        self.assertEqual(filas["Atrasos"][0]["total_minutos"], 10)
+        self.assertEqual(filas["Salidas anticipadas"][0]["total_minutos"], 30)
+
+    def test_salida_habitual_igual_al_cierre_no_genera_incidencia(self):
+        fecha = date(2026, 3, 18)
+        jornadas = [Jornada("00123", "DOCENTE UNO", fecha, time(8), time(12), time(8), time(12))]
+        filas = generar(jornadas, salidas_excepcionales={fecha: time(12)})
+        self.assertEqual(filas["Marcaciones"], [])
+        self.assertEqual(filas["Atrasos"], [])
+        self.assertEqual(filas["Salidas anticipadas"], [])
+
+    def test_salida_real_igual_al_cierre_no_genera_salida_anticipada(self):
+        fecha = date(2026, 3, 18)
+        jornadas = [Jornada("00123", "DOCENTE UNO", fecha, time(8), time(16), time(8), time(13, 30))]
+        filas = generar(jornadas, salidas_excepcionales={fecha: time(13, 30)})
+        self.assertEqual(filas["Salidas anticipadas"], [])
+
+    def test_salida_habitual_anterior_al_cierre_conserva_horario_original(self):
+        fecha = date(2026, 3, 18)
+        jornadas = [Jornada("00123", "DOCENTE UNO", fecha, time(8), time(12), time(8), time(12))]
+        filas = generar(jornadas, salidas_excepcionales={fecha: time(13, 30)})
+        self.assertEqual(filas["Marcaciones"], [])
+        self.assertEqual(filas["Atrasos"], [])
+        self.assertEqual(filas["Salidas anticipadas"], [])
+
+    def test_fecha_excluida_prioriza_salida_excepcional(self):
+        fecha = date(2026, 3, 18)
+        jornadas = [Jornada("00123", "DOCENTE UNO", fecha, time(8), time(16), None, None)]
+        filas = generar(jornadas, {fecha}, {fecha: time(12)})
+        self.assertEqual(filas["Marcaciones"], [])
+        self.assertEqual(filas["Atrasos"], [])
+        self.assertEqual(filas["Salidas anticipadas"], [])
+
+    def test_suspension_completa_con_entrada_tardia_suprime_atraso(self):
+        fecha = date(2026, 3, 18)
+        jornadas = [Jornada("00123", "DOCENTE UNO", fecha, time(12), time(20), time(12, 23), time(13))]
+        filas = generar(jornadas, salidas_excepcionales={fecha: time(12)})
+        self.assertEqual(filas["Atrasos"], [])
+
+    def test_suspension_parcial_con_salida_vacia_conserva_falta_salida(self):
+        fecha = date(2026, 3, 18)
+        jornadas = [Jornada("00123", "DOCENTE UNO", fecha, time(8), time(16), time(8), None)]
+        filas = generar(jornadas, salidas_excepcionales={fecha: time(12)})
+        self.assertEqual(len(filas["Marcaciones"]), 1)
+        self.assertIn("Sin salida", filas["Marcaciones"][0]["detalle_timbres_faltantes"][0])
+
+    def test_dia_sin_excepciones_conserva_resultados_habituales(self):
+        fecha = date(2026, 3, 18)
+        normal = Jornada("00123", "DOCENTE UNO", fecha, time(8), time(16), time(8, 10), time(15, 30))
+        filas = generar([normal])
+        self.assertEqual(filas["Atrasos"][0]["total_minutos"], 10)
+        self.assertEqual(filas["Salidas anticipadas"][0]["total_minutos"], 30)
+
+    def test_multiple_excepciones_fechas_distintas_y_horarios_invalidos(self):
+        fecha_uno = date(2026, 3, 17)
+        fecha_dos = date(2026, 3, 18)
+        jornadas = [
+            Jornada("00123", "DOCENTE UNO", fecha_uno, time(13), time(21), None, None),
+            Jornada("00123", "DOCENTE UNO", fecha_dos, time(8), time(16), time(8, 5), time(11, 30)),
+            Jornada("00123", "DOCENTE UNO", date(2026, 3, 19), None, None, None, None),
+        ]
+        cierres = {fecha_uno: time(12), fecha_dos: time(12), date(2026, 3, 19): time(12)}
+        filas = generar(jornadas, salidas_excepcionales=cierres)
+        self.assertEqual(filas["Marcaciones"], [])
+        self.assertEqual(filas["Atrasos"][0]["total_minutos"], 5)
+        self.assertEqual(filas["Salidas anticipadas"][0]["total_minutos"], 30)
+
     def test_las_cuatro_hojas_existentes_no_cambian(self):
         filas = {
             "Marcaciones": [{"cedula": "00123", "nombre": "DOCENTE UNO",

@@ -1,4 +1,6 @@
-def analizar(j):
+def analizar(j, estado_jornada=None):
+    if estado_jornada is not None and estado_jornada.estado in ("excluida", "suspendida"):
+        return []
     if (
         not j.registro_biometrico
         or j.duplicada
