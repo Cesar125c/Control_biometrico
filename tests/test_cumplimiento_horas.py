@@ -8,7 +8,7 @@ from openpyxl import Workbook, load_workbook
 from control_biometrico.analisis.cumplimiento_horas import calcular
 from control_biometrico.dominio.modelos import Jornada
 from control_biometrico.infraestructura.reporte import exportar
-from control_biometrico.infraestructura.lector_excel import cargar
+from control_biometrico.infraestructura.lector_excel import cargar, inspeccionar_libro
 from control_biometrico.aplicacion.servicio import generar
 
 
@@ -116,7 +116,8 @@ class CumplimientoHorasTests(unittest.TestCase):
             detalle = next(d for d in fila["diario"] if d["fecha"] == fecha)
             self.assertEqual((detalle["registradas"], detalle["trabajadas_elegibles"]), (0, 0))
             self.assertEqual((detalle["pendientes"], detalle["faltantes"]), (0, 240))
-        self.assertIn("02–03/03: marcaciones incompletas; jornadas no contabilizadas.", fila["observaciones"])
+        self.assertIn("02/03: falta salida; jornada no contabilizada.", fila["observaciones"])
+        self.assertIn("03/03: falta entrada; jornada no contabilizada.", fila["observaciones"])
 
     def test_intervalos_independientes_se_suman_y_solapes_no_se_duplican(self):
         self._crear_horario([("LUNES", time(8), time(16))], 8)
@@ -343,7 +344,7 @@ class CumplimientoHorasTests(unittest.TestCase):
         self.assertEqual(nombres_mostrados, {"INCOMPLETO", "DESAJUSTE"})
         self.assertEqual(hoja["A2"].value,
                          "Docentes analizados: 5 | Sin novedades: 3 | Con novedades: 2.")
-        self.assertEqual(hoja["A1"].value, "NOVEDADES DE CUMPLIMIENTO DE HORAS DOCENTES")
+        self.assertEqual(hoja["A1"].value, "NOVEDADES DE CUMPLIMIENTO DE HORAS DOCENTES · 03/2026")
         self.assertIn("no acreditado mediante marcaciones válidas", hoja["A3"].value)
         self.assertEqual(hoja.max_column, 9)
         self.assertEqual(hoja.freeze_panes, "C6")
@@ -351,7 +352,7 @@ class CumplimientoHorasTests(unittest.TestCase):
         libro.close()
 
     def test_docente_sin_horario_valido_se_muestra_como_no_evaluable(self):
-        self._crear_docentes([("00101", "SIN HORARIO", [("LUNES", None, None)], 8)])
+        self._crear_docentes([("00101", "SIN HORARIO", [("DIA INVALIDO", "INVALIDA", "INVALIDA")], 8)])
         fila = calcular(self.source, "03/2026", [])[0]
         self.assertEqual(fila["cumplimiento_semanal"], "No evaluable.")
         self.assertTrue(fila["revisar"])
@@ -603,6 +604,246 @@ class CumplimientoHorasTests(unittest.TestCase):
         fila = calcular(self.source, "03/2026", [])[0]
         self.assertEqual(fila["identificacion"], "00123")
 
+    def test_todos_los_horarios_vacios_son_no_evaluables_con_dedicacion(self):
+        turnos = [(dia, None, None) for dia in ("LUNES", "MARTES", "MIERCOLES")]
+        self._crear_docentes([("00123", "SIN ASIGNACION", turnos, 12)])
+
+        fila = calcular(self.source, "03/2026", [])[0]
+        self.assertTrue(fila["revisar"])
+        self.assertIn("No tiene horario asignado", fila["observaciones"])
+        self.assertEqual(fila["cumplimiento_semanal"], "No evaluable.")
+        self.assertIsNone(fila["faltantes"])
+        self.assertIn("JORNADA", fila["dedicacion"])
+
+    def test_horario_valido_y_dias_libres_no_incluyen_al_docente(self):
+        turnos = [("LUNES", time(8), time(12)), ("MARTES", None, None)]
+        self._crear_docentes([("00123", "CON DIA LIBRE", turnos, 4)])
+        jornadas = [
+            Jornada("00123", "CON DIA LIBRE", date(2026, 3, 2), time(8), time(12), time(8), time(12)),
+            Jornada("00123", "CON DIA LIBRE", date(2026, 3, 9), time(8), time(12), time(8), time(12)),
+            Jornada("00123", "CON DIA LIBRE", date(2026, 3, 16), time(8), time(12), time(8), time(12)),
+            Jornada("00123", "CON DIA LIBRE", date(2026, 3, 23), time(8), time(12), time(8), time(12)),
+            Jornada("00123", "CON DIA LIBRE", date(2026, 3, 30), time(8), time(12), time(8), time(12)),
+        ]
+
+        fila = calcular(self.source, "03/2026", jornadas)[0]
+        self.assertFalse(fila["revisar"])
+        self.assertNotIn("No tiene horario asignado", fila["observaciones"])
+
+    def test_horarios_completamente_invalidos_se_muestran_no_evaluables(self):
+        turnos = [("LUNES", "INVALIDA", time(12)), ("MARTES", time(8), "INVALIDA")]
+        self._crear_docentes([("00123", "HORARIO INVALIDO", turnos, 8)])
+
+        fila = calcular(self.source, "03/2026", [])[0]
+        self.assertTrue(fila["revisar"])
+        self.assertIn("Horario incompleto o inválido", fila["observaciones"])
+        self.assertIn("Sin horario válido", fila["observaciones"])
+        self.assertEqual(fila["cumplimiento_semanal"], "No evaluable.")
+        self.assertIsNone(fila["faltantes"])
+
+    def test_docente_no_evaluable_se_incluye_obligatoriamente_en_excel(self):
+        self._crear_docentes([("00123", "NO EVALUABLE", [("LUNES", None, None)], 8)])
+        fila = calcular(self.source, "03/2026", [])[0]
+        salida = Path(self.tmp.name) / "no_evaluable_v62.xlsx"
+        exportar(salida, "03/2026", {
+            "Marcaciones": [], "Atrasos": [], "Salidas anticipadas": [], "Horas extra": [],
+        }, [fila])
+
+        libro = load_workbook(salida)
+        hoja = libro["Cumplimiento de horas"]
+        self.assertEqual(hoja["B6"].value, "NO EVALUABLE")
+        self.assertEqual(hoja["H6"].value, "No evaluable.")
+        libro.close()
+
+    def test_ceros_resueltos_desde_dedicacion_eliminan_conflicto(self):
+        self._crear_docentes([("123456789", "DOCENTE CEROS", [("LUNES", time(8), time(12))], 4)])
+        libro = load_workbook(self.source)
+        dedicacion = libro["DEDICACION"]
+        dedicacion["A2"] = "0123456789"
+        libro.save(self.source)
+
+        jornadas = [
+            Jornada("0123456789", "DOCENTE CEROS", date(2026, 3, 2), time(8), time(12), time(8), time(12)),
+            Jornada("0123456789", "DOCENTE CEROS", date(2026, 3, 9), time(8), time(12), time(8), time(12)),
+            Jornada("0123456789", "DOCENTE CEROS", date(2026, 3, 16), time(8), time(12), time(8), time(12)),
+            Jornada("0123456789", "DOCENTE CEROS", date(2026, 3, 23), time(8), time(12), time(8), time(12)),
+            Jornada("0123456789", "DOCENTE CEROS", date(2026, 3, 30), time(8), time(12), time(8), time(12)),
+        ]
+        fila = calcular(self.source, "03/2026", jornadas)[0]
+        self.assertEqual(fila["identificacion"], "0123456789")
+        self.assertNotIn("Identificación en conflicto", fila["observaciones"])
+        self.assertFalse(fila["revisar"])
+
+    def test_nueve_digitos_sin_respaldo_no_agrega_cero(self):
+        self._crear_docentes([("123456789", "SIN RESPALDO", [("LUNES", time(8), time(12))], 4)])
+        fila = calcular(self.source, "03/2026", [])[0]
+        self.assertEqual(fila["identificacion"], "123456789")
+
+    def test_equivalencias_por_ceros_requieren_nombre_normalizado(self):
+        self._crear_docentes([
+            ("123", "PERSONA UNO", [("LUNES", time(8), time(12))], 4),
+        ])
+        libro = load_workbook(self.source)
+        dedicacion = libro["DEDICACION"]
+        dedicacion["A2"] = "0123"
+        dedicacion["B2"] = "PERSONA DOS"
+        libro.save(self.source)
+
+        fila = calcular(self.source, "03/2026", [])[0]
+        self.assertEqual(fila["identificacion"], "123")
+        self.assertIn("Identificación en conflicto", fila["observaciones"])
+
+    def test_identificaciones_ambiguas_o_duplicadas_generan_conflicto(self):
+        self._crear_docentes([("", "PERSONA AMBIGUA", [("LUNES", time(8), time(12))], 4)])
+        libro = load_workbook(self.source)
+        dedicacion = libro["DEDICACION"]
+        dedicacion["A2"] = "123"
+        dedicacion.append(["456", "PERSONA AMBIGUA", "JORNADA", 4])
+        libro.save(self.source)
+
+        fila = calcular(self.source, "03/2026", [])[0]
+        self.assertIn("Identificación en conflicto", fila["observaciones"])
+
+    def test_excel_conserva_ceros_iniciales_en_identificacion(self):
+        self._crear_docentes([("0123456789", "CEROS EXCEL", [("LUNES", time(8), time(16))], 8)])
+        fila = calcular(self.source, "03/2026", [])[0]
+        salida = Path(self.tmp.name) / "ceros.xlsx"
+        exportar(salida, "03/2026", {
+            "Marcaciones": [], "Atrasos": [], "Salidas anticipadas": [], "Horas extra": [],
+        }, [fila])
+
+        libro = load_workbook(salida)
+        celda = libro["Cumplimiento de horas"]["A6"]
+        self.assertEqual(celda.value, "0123456789")
+        self.assertEqual(celda.number_format, "@")
+        libro.close()
+
+    def test_resumen_coherente_despues_del_filtro_v62(self):
+        self._crear_docentes([
+            ("00123", "LIMPIO", [("LUNES", time(8), time(12))], 4),
+            ("00124", "NO EVALUABLE", [("MARTES", None, None)], 4),
+        ])
+        jornadas = [
+            Jornada("00123", "LIMPIO", date(2026, 3, 2), time(8), time(12), time(8), time(12)),
+            Jornada("00123", "LIMPIO", date(2026, 3, 9), time(8), time(12), time(8), time(12)),
+            Jornada("00123", "LIMPIO", date(2026, 3, 16), time(8), time(12), time(8), time(12)),
+            Jornada("00123", "LIMPIO", date(2026, 3, 23), time(8), time(12), time(8), time(12)),
+            Jornada("00123", "LIMPIO", date(2026, 3, 30), time(8), time(12), time(8), time(12)),
+        ]
+        filas = calcular(self.source, "03/2026", jornadas)
+        salida = Path(self.tmp.name) / "resumen_v62.xlsx"
+        exportar(salida, "03/2026", {
+            "Marcaciones": [], "Atrasos": [], "Salidas anticipadas": [], "Horas extra": [],
+        }, filas)
+
+        libro = load_workbook(salida)
+        hoja = libro["Cumplimiento de horas"]
+        self.assertEqual(hoja["A2"].value,
+                         "Docentes analizados: 2 | Sin novedades: 1 | Con novedades: 1.")
+        mostrados = sum(
+            1 for numero in range(6, hoja.max_row + 1)
+            if hoja.cell(numero, 2).value
+        )
+        self.assertEqual(mostrados, 1)
+        libro.close()
+
+    def test_dia_libre_con_horario_vacio_no_genera_inconsistencia(self):
+        libro = Workbook()
+        horarios = libro.active
+        horarios.title = "HORARIOS AE"
+        horarios.append(["Docente", "Dia", "Hora de entrada", "Hora de salida", "Feriados", "Cedula"])
+        horarios.append(["DOCENTE UNO", "LUNES", None, None, None, "00123"])
+        dedicacion = libro.create_sheet("DEDICACION")
+        dedicacion.append(["Identificacion", "Apellidos y nombres", "Descripcion", "Horas devengar"])
+        dedicacion.append(["00123", "DOCENTE UNO", "JORNADA", 40])
+        biometrico = libro.create_sheet("BIOMETRICO")
+        biometrico.append(["Cedula", "Apellidos y nombres", "Fecha", "Observaciones", "CCV", "SCV", "Justificacion"])
+        libro.save(self.source)
+
+        fila = calcular(self.source, "03/2026", [])[0]
+        lunes = next(d for d in fila["diario"] if d["fecha"] == date(2026, 3, 2))
+        self.assertEqual((lunes["planificadas"], lunes["faltantes"]), (0, 0))
+        self.assertIn("No tiene horario asignado", fila["observaciones"])
+        self.assertTrue(fila["revisar"])
+
+    def test_una_hora_vacia_o_invalida_genera_novedad_y_no_es_dia_libre(self):
+        libro = Workbook()
+        horarios = libro.active
+        horarios.title = "HORARIOS AE"
+        horarios.append(["Docente", "Dia", "Hora de entrada", "Hora de salida", "Feriados", "Cedula"])
+        horarios.append(["DOCENTE UNO", "LUNES", time(8), None, None, "00123"])
+        horarios.append(["DOCENTE UNO", "MARTES", "INVALIDA", time(12), None, "00123"])
+        dedicacion = libro.create_sheet("DEDICACION")
+        dedicacion.append(["Identificacion", "Apellidos y nombres", "Descripcion", "Horas devengar"])
+        dedicacion.append(["00123", "DOCENTE UNO", "JORNADA", 8])
+        biometrico = libro.create_sheet("BIOMETRICO")
+        biometrico.append(["Cedula", "Apellidos y nombres", "Fecha", "Observaciones", "CCV", "SCV", "Justificacion"])
+        libro.save(self.source)
+
+        fila = calcular(self.source, "03/2026", [])[0]
+        self.assertTrue(fila["revisar"])
+        self.assertIn("Horario incompleto o inválido", fila["observaciones"])
+        self.assertTrue(fila["faltantes"] is None or fila["faltantes"] >= 0)
+
+    def test_diferencia_sin_marcaciones_falta_entrada_y_falta_salida(self):
+        self._crear_horario([("LUNES", time(8), time(12))], 4)
+        fechas = (date(2026, 3, 2), date(2026, 3, 9), date(2026, 3, 16))
+        jornadas = [
+            Jornada("00123", "DOCENTE UNO", fechas[1], time(8), time(12), time(8), None),
+            Jornada("00123", "DOCENTE UNO", fechas[2], time(8), time(12), None, time(12)),
+        ]
+
+        fila = calcular(self.source, "03/2026", jornadas)[0]
+        observaciones = fila["observaciones"].lower()
+        self.assertIn("sin marcaciones", observaciones)
+        self.assertIn("falta entrada", observaciones)
+        self.assertIn("falta salida", observaciones)
+
+    def test_ceros_iniciales_desde_dedicacion_solo_con_coincidencia_inequivoca(self):
+        libro = Workbook()
+        horarios = libro.active
+        horarios.title = "HORARIOS AE"
+        horarios.append(["Docente", "Dia", "Hora de entrada", "Hora de salida", "Feriados", "Cedula"])
+        horarios.append(["DOCENTE UNO", "LUNES", time(8), time(12), None, None])
+        dedicacion = libro.create_sheet("DEDICACION")
+        dedicacion.append(["Identificacion", "Apellidos y nombres", "Descripcion", "Horas devengar"])
+        dedicacion.append(["00123456789", "DOCENTE UNO", "JORNADA", 4])
+        dedicacion.append(["00987654321", "OTRO DOCENTE", "JORNADA", 40])
+        biometrico = libro.create_sheet("BIOMETRICO")
+        biometrico.append(["Cedula", "Apellidos y nombres", "Fecha", "Observaciones", "CCV", "SCV", "Justificacion"])
+        libro.save(self.source)
+
+        fila = calcular(self.source, "03/2026", [])[0]
+        self.assertEqual(fila["identificacion"], "00123456789")
+
+    def test_no_duplica_permisos_pendientes_en_observaciones(self):
+        self._crear_horario([("LUNES", time(8), time(16))], 8)
+        libro = load_workbook(self.source)
+        libro["BIOMETRICO"].append([
+            "00123", "DOCENTE UNO", date(2026, 3, 2),
+            "Permiso solicitado", "Pendiente", None, "Permiso pendiente",
+        ])
+        libro.save(self.source)
+
+        fila = calcular(self.source, "03/2026", [])[0]
+        self.assertNotIn("permiso permiso", fila["observaciones"].lower())
+        self.assertNotIn("permiso individual pendiente", fila["observaciones"].lower())
+        self.assertIn("permiso ccv pendiente de validación", fila["observaciones"].lower())
+
+    def test_encabezado_cumplimiento_incluye_periodo_seleccionado(self):
+        self._crear_horario([("LUNES", time(8), time(12))], 4)
+        filas = calcular(self.source, "09/2026", [])
+        salida = Path(self.tmp.name) / "periodo_v61.xlsx"
+        exportar(salida, "09/2026", {
+            "Marcaciones": [], "Atrasos": [], "Salidas anticipadas": [], "Horas extra": [],
+        }, filas)
+
+        libro = load_workbook(salida)
+        hoja = libro["Cumplimiento de horas"]
+        self.assertIn("09/2026", hoja["A1"].value)
+        self.assertIn("NOVEDADES DE CUMPLIMIENTO DE HORAS DOCENTES", hoja["A1"].value)
+        libro.close()
+
     def test_permiso_ambiguo_queda_pendiente_y_no_reduce_el_faltante_v6(self):
         self._crear_horario([("LUNES", time(8), time(16))], 8)
         libro = load_workbook(self.source)
@@ -670,6 +911,75 @@ class CumplimientoHorasTests(unittest.TestCase):
         self.assertEqual(len(filas), 1)
         self.assertEqual(filas[0]["identificacion"], "00123")
         self.assertEqual(filas[0]["planificadas"], 50 / 24)
+
+    def test_inspeccion_detecta_automaticamente_las_tres_pestanas(self):
+        libro = Workbook()
+        bio = libro.active
+        bio.title = "TIMBRADAS"
+        bio.append(["Cedula", "Apellidos y nombres", "Fecha", "Marc/Ent", "Marc/Sal"])
+        horarios = libro.create_sheet("CRONOGRAMA")
+        horarios.append(["Docente", "Dia", "Hora de entrada", "Hora de salida"])
+        dedicacion = libro.create_sheet("CARGA DOCENTE")
+        dedicacion.append(["Identificacion", "Apellidos y nombres", "Descripcion", "Horas devengar"])
+        libro.save(self.source)
+
+        inspeccion = inspeccionar_libro(self.source)
+        compatibles = inspeccion["compatibles"]
+        self.assertEqual(compatibles["dedicacion"]["CARGA DOCENTE"]["faltantes"], ())
+        self.assertEqual(compatibles["horarios"]["CRONOGRAMA"]["faltantes"], ())
+        self.assertEqual(compatibles["biometrico"]["TIMBRADAS"]["faltantes"], ())
+
+    def test_seleccion_manual_dedicacion_con_nombre_diferente(self):
+        libro = Workbook()
+        h = libro.active
+        h.title = "HORARIOS PERSONALIZADOS"
+        h.append(["Docente", "Dia", "Hora de entrada", "Hora de salida", "Cedula"])
+        h.append(["DOCENTE UNO", "LUNES", time(8), time(12), "00123"])
+        d = libro.create_sheet("CARGA DOCENTE")
+        d.append(["Identificacion", "Apellidos y nombres", "Descripcion", "Horas devengar"])
+        d.append(["00123", "DOCENTE UNO", "JORNADA", 4])
+        b = libro.create_sheet("TIMBRADAS"
+)
+        b.append(["Cedula", "Apellidos y nombres", "Fecha", "Marc/Ent", "Marc/Sal", "Observaciones", "CCV", "SCV", "Justificacion"])
+        b.append(["00123", "DOCENTE UNO", date(2026, 3, 2), time(8), time(12), None, None, None, None])
+        libro.save(self.source)
+
+        jornadas = cargar(
+            self.source, "03/2026",
+            hoja_biometrico="TIMBRADAS",
+            hoja_horarios="HORARIOS PERSONALIZADOS",
+        )
+        fila = calcular(
+            self.source, "03/2026", jornadas,
+            hoja_horarios="HORARIOS PERSONALIZADOS",
+            hoja_biometrico="TIMBRADAS",
+            hoja_dedicacion="CARGA DOCENTE",
+        )[0]
+        self.assertEqual(fila["identificacion"], "00123")
+        self.assertIn("JORNADA", fila["dedicacion"])
+
+    def test_archivo_sin_dedicacion_no_inventa_cumplimiento(self):
+        libro = Workbook()
+        h = libro.active
+        h.title = "HORARIOS AE"
+        h.append(["Docente", "Dia", "Hora de entrada", "Hora de salida", "Cedula"])
+        h.append(["DOCENTE UNO", "LUNES", time(8), time(12), "00123"])
+        b = libro.create_sheet("BIOMETRICO")
+        b.append(["Cedula", "Apellidos y nombres", "Fecha"])
+        libro.save(self.source)
+
+        inspeccion = inspeccionar_libro(self.source)
+        self.assertFalse(any(
+            not info["faltantes"]
+            for info in inspeccion["compatibles"]["dedicacion"].values()
+        ))
+        with self.assertRaisesRegex(ValueError, "No existe la pestaña DEDICACION"):
+            calcular(
+                self.source, "03/2026", [],
+                hoja_horarios="HORARIOS AE",
+                hoja_biometrico="BIOMETRICO",
+                hoja_dedicacion="CARGA DOCENTE",
+            )
 
     def test_lector_acepta_aliases_columnas_reordenadas_y_opcionales_ausentes(self):
         libro = Workbook()

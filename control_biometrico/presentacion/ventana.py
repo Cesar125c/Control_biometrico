@@ -18,6 +18,7 @@ from control_biometrico.infraestructura.equivalencias import (
 from control_biometrico.infraestructura.lector_excel import (
     ENCABEZADOS_BIOMETRICO,
     ENCABEZADOS_HORARIOS,
+    ENCABEZADOS_DEDICACION,
     EQUIVALENCIAS_ANIO_BIOMETRICO,
     PeriodoOrigenRequeridoError,
     PeriodoSinRegistrosError,
@@ -371,8 +372,10 @@ class VentanaControlBiometrico:
         self._estado_archivo_var = tk.StringVar(value="Selecciona un libro Excel para empezar.")
         self._pestana_bio_var = tk.StringVar()
         self._pestana_horarios_var = tk.StringVar()
+        self._pestana_dedicacion_var = tk.StringVar()
         self._pestana_bio_error_var = tk.StringVar()
         self._pestana_horarios_error_var = tk.StringVar()
+        self._pestana_dedicacion_error_var = tk.StringVar()
         self._periodo_var = tk.StringVar()
         self._periodo_info_var = tk.StringVar(value="Período del archivo: —    Período del reporte: —")
         self._periodo_error_var = tk.StringVar()
@@ -476,7 +479,14 @@ class VentanaControlBiometrico:
         )
         contenedor.bind("<Configure>", self._ajustar_region_desplazamiento)
         self._canvas.bind("<Configure>", self._ajustar_ancho_contenido)
-        self.root.bind_all("<MouseWheel>", self._rueda_del_ratón)
+        self.root.bind("<MouseWheel>", self._rueda_del_ratón, add="+")
+        self.root.bind("<Button-4>", lambda evento: self._rueda_del_ratón(evento, -1), add="+")
+        self.root.bind("<Button-5>", lambda evento: self._rueda_del_ratón(evento, 1), add="+")
+        self._canvas.bind("<Button-1>", lambda _evento: self._canvas.focus_set())
+        self._canvas.bind("<KeyPress-Up>", lambda _evento: self._desplazar_canvas(-1))
+        self._canvas.bind("<KeyPress-Down>", lambda _evento: self._desplazar_canvas(1))
+        self._canvas.bind("<KeyPress-Prior>", lambda _evento: self._desplazar_canvas(-8))
+        self._canvas.bind("<KeyPress-Next>", lambda _evento: self._desplazar_canvas(8))
         contenedor.columnconfigure(0, weight=1)
 
         cabecera = ttk.Frame(contenedor, style="App.TFrame")
@@ -588,6 +598,18 @@ class VentanaControlBiometrico:
         ttk.Label(
             archivo, textvariable=self._pestana_horarios_error_var, style="Error.TLabel"
         ).grid(row=8, column=1, columnspan=2, sticky="w", pady=(2, 0))
+        ttk.Label(archivo, text="Pestaña de dedicación", width=22).grid(
+            row=9, column=0, sticky="w", padx=(0, 12), pady=(7, 0)
+        )
+        self.pestana_dedicacion_combo = ttk.Combobox(
+            archivo, textvariable=self._pestana_dedicacion_var, state="normal"
+        )
+        self.pestana_dedicacion_combo.grid(row=9, column=1, columnspan=2, sticky="ew", pady=(7, 0))
+        self.pestana_dedicacion_combo.bind("<<ComboboxSelected>>", self._al_cambiar_pestana_dedicacion)
+        self.pestana_dedicacion_combo.bind("<FocusOut>", self._al_cambiar_pestana_dedicacion)
+        ttk.Label(
+            archivo, textvariable=self._pestana_dedicacion_error_var, style="Error.TLabel"
+        ).grid(row=10, column=1, columnspan=2, sticky="w", pady=(2, 0))
 
         excepciones = ttk.LabelFrame(
             contenedor, text="Excepciones", style="Section.TLabelframe"
@@ -882,15 +904,45 @@ class VentanaControlBiometrico:
         self._canvas.itemconfigure(self._contenido_id, width=evento.width)
         self._reporte_path_label.configure(wraplength=max(320, evento.width - 70))
 
-    def _rueda_del_ratón(self, evento):
+    def _control_tiene_desplazamiento_propio(self, widget):
+        try:
+            if widget.winfo_toplevel() is not self.root:
+                return True
+            clase = widget.winfo_class()
+        except (tk.TclError, AttributeError):
+            return False
+        if clase in (
+            "Entry", "TEntry", "TCombobox", "Combobox",
+            "Text", "Listbox", "Treeview", "Spinbox", "TSpinbox",
+            "Scrollbar", "TScrollbar",
+        ):
+            return True
+        ruta = str(widget)
+        ruta_hora = str(self.cierre_hora_entry)
+        if ruta == ruta_hora or ruta.startswith(ruta_hora + "."):
+            return True
+        return False
+
+    def _desplazar_canvas(self, unidades):
+        if self._canvas.winfo_exists():
+            self._canvas.yview_scroll(unidades, "units")
+        return "break"
+
+    def _rueda_del_ratón(self, evento, direccion=None):
         if not self._canvas.winfo_exists():
             return
-        ruta_widget = str(evento.widget)
-        ruta_hora = str(self.cierre_hora_entry)
-        if ruta_widget == ruta_hora or ruta_widget.startswith(ruta_hora + "."):
+        if self._control_tiene_desplazamiento_propio(evento.widget):
             return "break"
-        unidades = -1 if evento.delta > 0 else 1
-        self._canvas.yview_scroll(unidades * max(1, abs(evento.delta) // 120), "units")
+        if direccion is not None:
+            unidades = direccion
+        else:
+            delta = getattr(evento, "delta", 0)
+            if not delta:
+                return "break"
+            unidades = -1 if delta > 0 else 1
+            unidades *= max(1, abs(delta) // 120)
+        self._canvas.yview_scroll(unidades, "units")
+        return "break"
 
     def _ajustar_distribucion_tarjetas(self, evento):
         columnas = 4 if evento.width >= 860 else 2
@@ -1497,6 +1549,7 @@ class VentanaControlBiometrico:
             guia,
             text=(
                 "Las hojas pueden llamarse, por ejemplo, Timbradas y Cronograma si sus columnas son compatibles. "
+                "También puedes seleccionar DEDICACION o una hoja equivalente para habilitar el cumplimiento de horas. "
                 "El programa propone las hojas; puedes corregirlas antes de generar. Las hojas adicionales se ignoran."
             ),
             style="Muted.TLabel", wraplength=960, justify="left",
@@ -1524,8 +1577,10 @@ class VentanaControlBiometrico:
         self._casos_revision_actuales = []
         self._pestana_bio_var.set("")
         self._pestana_horarios_var.set("")
+        self._pestana_dedicacion_var.set("")
         self._pestana_bio_error_var.set("")
         self._pestana_horarios_error_var.set("")
+        self._pestana_dedicacion_error_var.set("")
         self.periodos_archivo = ()
         self._periodo_var.set("")
         self._periodo_error_var.set("")
@@ -1583,14 +1638,17 @@ class VentanaControlBiometrico:
         self._inspeccion = inspeccion
         self.pestana_bio_combo.configure(values=inspeccion["hojas"])
         self.pestana_horarios_combo.configure(values=inspeccion["hojas"])
+        self.pestana_dedicacion_combo.configure(values=inspeccion["hojas"])
         compat = inspeccion["compatibles"]
         # En una primera carga, solo se autoselecciona un candidato único.
         # En un reintento se conservan las elecciones existentes.
         if self._cargando_archivo_inicial or primera_deteccion:
             candidatos_b = [n for n, d in compat["biometrico"].items() if not d["faltantes"]]
             candidatos_h = [n for n, d in compat["horarios"].items() if not d["faltantes"]]
+            candidatos_d = [n for n, d in compat["dedicacion"].items() if not d["faltantes"]]
             self._pestana_bio_var.set(candidatos_b[0] if len(candidatos_b) == 1 else "")
             self._pestana_horarios_var.set(candidatos_h[0] if len(candidatos_h) == 1 else "")
+            self._pestana_dedicacion_var.set(candidatos_d[0] if len(candidatos_d) == 1 else "")
             # Si ambas funciones tienen la misma única hoja compatible, exige elección para una.
             if self._pestana_bio_var.get() and self._pestana_horarios_var.get() and clave(self._pestana_bio_var.get()) == clave(self._pestana_horarios_var.get()):
                 self._pestana_horarios_var.set("")
@@ -1644,6 +1702,11 @@ class VentanaControlBiometrico:
             self._validar_selecciones_pestanas()
             self._actualizar_estado_generar()
 
+    def _al_cambiar_pestana_dedicacion(self, _event=None):
+        if self._inspeccion:
+            self._validar_selecciones_pestanas()
+            self._actualizar_estado_generar()
+
     def _info_pestana_seleccionada(self, rol, texto):
         if not self._inspeccion or not texto.strip():
             return None, None
@@ -1663,10 +1726,18 @@ class VentanaControlBiometrico:
         for rol, var, salida in (
             ("biometrico", self._pestana_bio_var, self._pestana_bio_error_var),
             ("horarios", self._pestana_horarios_var, self._pestana_horarios_error_var),
+            ("dedicacion", self._pestana_dedicacion_var, self._pestana_dedicacion_error_var),
         ):
             titulo, info = self._info_pestana_seleccionada(rol, var.get())
             if not var.get().strip():
-                errores[rol] = "Elige una pestaña compatible."
+                errores[rol] = (
+                    "No hay una pestaña de dedicación válida; el cumplimiento no se generará."
+                    if rol == "dedicacion"
+                    else "Elige una pestaña compatible."
+                )
+                if rol == "dedicacion":
+                    salida.set(errores[rol])
+                    continue
             elif titulo is None:
                 errores[rol] = "Elige el nombre de una hoja de la lista."
             elif info["faltantes"]:
@@ -1675,10 +1746,17 @@ class VentanaControlBiometrico:
                 seleccionadas[rol] = titulo
                 errores[rol] = ""
             salida.set(errores[rol])
-        if (len(seleccionadas) == 2 and
+        if ("biometrico" in seleccionadas and "horarios" in seleccionadas and
                 clave(seleccionadas["biometrico"]) == clave(seleccionadas["horarios"])):
             errores["horarios"] = "Debe ser distinta de la pestaña de timbradas."
             self._pestana_horarios_error_var.set(errores["horarios"])
+        for rol_referido in ("biometrico", "horarios"):
+            titulo_ded = seleccionadas.get("dedicacion")
+            titulo_otro = seleccionadas.get(rol_referido)
+            if titulo_ded and titulo_otro and clave(titulo_ded) == clave(titulo_otro):
+                errores["dedicacion"] = "Debe ser distinta de timbradas y horarios."
+                self._pestana_dedicacion_error_var.set(errores["dedicacion"])
+                seleccionadas.pop("dedicacion", None)
         return seleccionadas, errores
 
     def _actualizar_periodos_segun_pestana(self, cambiar_sugerencia):
@@ -1947,7 +2025,12 @@ class VentanaControlBiometrico:
         hojas_validas = False
         if self._inspeccion:
             seleccionadas, errores = self._validar_selecciones_pestanas()
-            hojas_validas = len(seleccionadas) == 2 and not any(errores.values())
+            hojas_validas = (
+                "biometrico" in seleccionadas
+                and "horarios" in seleccionadas
+                and not errores.get("biometrico")
+                and not errores.get("horarios")
+            )
         habilitado = bool(
             self.archivo and hojas_validas and periodo_valido
             and excepciones_validas and not self._ocupado
@@ -1999,6 +2082,10 @@ class VentanaControlBiometrico:
                 "horarios", self._pestana_horarios_var.get()
             )[0],
         }
+        dedicacion_info = self._info_pestana_seleccionada(
+            "dedicacion", self._pestana_dedicacion_var.get()
+        )
+        entrada["hoja_dedicacion"] = dedicacion_info[0] if dedicacion_info else None
         self._establecer_ocupado(True)
         self._reporte_estado_var.set("Generando reporte…")
         self._reporte_estado_label.configure(style="Muted.TLabel")
@@ -2045,17 +2132,24 @@ class VentanaControlBiometrico:
             resultado = generar(jornadas, entrada["excluidas"], entrada["cierres"])
             cumplimiento = None
             aviso_cumplimiento = ""
-            try:
-                cumplimiento = calcular_cumplimiento(
-                    entrada["archivo"], entrada["periodo"], jornadas,
-                    entrada["excluidas"], entrada["cierres"],
-                    entrada["hoja_horarios"],
-                    entrada["hoja_biometrico"],
-                )
-            except Exception as error_cumplimiento:
+            if entrada.get("hoja_dedicacion"):
+                try:
+                    cumplimiento = calcular_cumplimiento(
+                        entrada["archivo"], entrada["periodo"], jornadas,
+                        entrada["excluidas"], entrada["cierres"],
+                        entrada["hoja_horarios"],
+                        entrada["hoja_biometrico"],
+                        entrada["hoja_dedicacion"],
+                    )
+                except Exception as error_cumplimiento:
+                    aviso_cumplimiento = (
+                        "No se generó Cumplimiento de horas; los cuatro reportes "
+                        f"anteriores se conservaron. Detalle: {error_cumplimiento}"
+                    )
+            else:
                 aviso_cumplimiento = (
-                    "No se generó Cumplimiento de horas; los cuatro reportes "
-                    f"anteriores se conservaron. Detalle: {error_cumplimiento}"
+                    "No se generó Cumplimiento de horas: no existe una pestaña "
+                    "DEDICACION válida seleccionada. Se conservaron los cuatro reportes originales."
                 )
             casos = _casos_para_revisar(jornadas, entrada["excluidas"])
             alertas, notas = _preparar_alertas(jornadas, entrada["excluidas"])

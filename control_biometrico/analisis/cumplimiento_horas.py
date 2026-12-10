@@ -55,9 +55,12 @@ def _unir_intervalos(intervalos):
 def _intervalos_biometricos(jornadas_dia):
     intervalos = []
     incompleta = False
+    tipo_marcacion = ""
     for jornada in jornadas_dia:
         marcas = getattr(jornada, "marcas_fuente", ())
         if jornada.duplicada and marcas:
+            marcas_sin_entrada = False
+            marcas_sin_salida = False
             for marca in marcas:
                 coincidencia = re.search(r": entrada (.*), salida (.*)$", str(marca))
                 if not coincidencia:
@@ -67,23 +70,48 @@ def _intervalos_biometricos(jornadas_dia):
                 salida = hora(coincidencia.group(2).strip())
                 if entrada is None or salida is None or salida <= entrada:
                     incompleta = True
+                    if entrada is None and salida is not None:
+                        marcas_sin_entrada = True
+                    if salida is None and entrada is not None:
+                        marcas_sin_salida = True
                 else:
                     intervalos.append((entrada, salida))
+            if marcas_sin_entrada:
+                tipo_marcacion = "falta entrada"
+            elif marcas_sin_salida:
+                tipo_marcacion = "falta salida"
+            if intervalos and incompleta:
+                tipo_marcacion = "marcación incompleta"
             continue
         entrada, salida = jornada.entrada_real, jornada.salida_real
         if (jornada.registro_biometrico and entrada is not None and salida is not None
                 and salida > entrada and not jornada.entrada_invalida and not jornada.salida_invalida):
             intervalos.append((entrada, salida))
-        elif (jornada.duplicada or jornada.entrada_invalida or jornada.salida_invalida
-              or (jornada.registro_biometrico and (entrada is None or salida is None))):
+        elif jornada.entrada_invalida or jornada.salida_invalida:
             incompleta = True
-        if jornada.duplicada and not marcas:
+        elif jornada.registro_biometrico and entrada is None and salida is not None:
             incompleta = True
+            tipo_marcacion = "falta entrada"
+        elif jornada.registro_biometrico and salida is None and entrada is not None:
+            incompleta = True
+            tipo_marcacion = "falta salida"
+        elif jornada.registro_biometrico and entrada is None and salida is None:
+            incompleta = True
+            tipo_marcacion = "sin marcaciones"
+        elif not jornada.registro_biometrico:
+            tipo_marcacion = "sin marcaciones"
+        elif jornada.duplicada:
+            incompleta = True
+            tipo_marcacion = "marcación incompleta"
 
     unidos = _unir_intervalos(intervalos)
     if sum(_minutos(a, b) for a, b in intervalos) != sum(_minutos(a, b) for a, b in unidos):
         incompleta = True
-    return tuple(unidos), incompleta
+    if not tipo_marcacion and incompleta:
+        tipo_marcacion = "marcación incompleta"
+    if not jornadas_dia:
+        tipo_marcacion = "sin marcaciones"
+    return tuple(unidos), incompleta, tipo_marcacion
 
 
 def _excel(mins):
@@ -110,8 +138,8 @@ def _cedula(celda):
     return texto
 
 
-def _dedicaciones(libro):
-    hoja = _hoja_alias(libro, "dedicacion")
+def _dedicaciones(libro, preferida=None):
+    hoja = _hoja_alias(libro, "dedicacion", preferida)
     numero, indices = _localizar_encabezados(
         hoja, ENCABEZADOS_DEDICACION,
         ("Apellidos y nombres", "Horas devengar"),
@@ -143,6 +171,52 @@ def _buscar_dedicacion(doc, dedicaciones, id_alternativo=""):
             return por_id
     por_nombre = [d for d in dedicaciones if d["nombre"] == clave(doc["nombre"])]
     return por_nombre
+
+
+def _resolver_identificacion(doc, dedicaciones):
+    """Resuelve IDs de DEDICACION sin inventar ceros ni cambiar otras fuentes."""
+    ident = doc["id"]
+    nombre = clave(doc["nombre"])
+    por_nombre = [d for d in dedicaciones if d["nombre"] == nombre]
+    ids_nombre = {d["id"] for d in por_nombre if d["id"]}
+
+    if ident:
+        exactas = [d for d in dedicaciones if d["id"] == ident]
+        if exactas:
+            ids_exactas = {d["id"] for d in exactas}
+            nombres_exactos = {d["nombre"] for d in exactas}
+            coincide_nombre = not nombre or nombre in nombres_exactos
+            if len(ids_exactas) == 1 and coincide_nombre:
+                return ident, ""
+            return ident, "conflicto"
+
+        equivalentes = []
+        if ident.isdigit():
+            equivalente_numero = ident.lstrip("0") or "0"
+            for dedicacion in por_nombre:
+                id_dedicacion = dedicacion["id"]
+                if (id_dedicacion.isdigit()
+                        and (id_dedicacion.lstrip("0") or "0") == equivalente_numero):
+                    equivalentes.append(dedicacion)
+        ids_equivalentes = {d["id"] for d in equivalentes}
+        if len(ids_equivalentes) == 1:
+            return next(iter(ids_equivalentes)), ""
+        equivalentes_globales = [
+            d for d in dedicaciones
+            if d["id"].isdigit()
+            and (d["id"].lstrip("0") or "0") == equivalente_numero
+        ]
+        if equivalentes_globales:
+            return ident, "conflicto"
+        if ids_nombre:
+            return ident, "conflicto"
+        return ident, ""
+
+    if len(ids_nombre) == 1:
+        return next(iter(ids_nombre)), ""
+    if ids_nombre:
+        return "", "conflicto"
+    return "", ""
 
 
 def _solape(a, b, c, d):
@@ -300,7 +374,7 @@ def _leer_permisos(libro, periodo, preferida=None):
 
 
 def calcular(ruta, periodo, jornadas, fechas_excluidas=(), salidas_excepcionales=None,
-             hoja_horarios="HORARIOS AE", hoja_biometrico=None):
+             hoja_horarios="HORARIOS AE", hoja_biometrico=None, hoja_dedicacion=None):
     """Calcula una sola fuente estructurada para las vistas diaria, semanal y mensual."""
     mes, anio = map(int, periodo.split("/"))
     inicio_mes, fin_mes = date(anio, mes, 1), date(anio, mes, calendar.monthrange(anio, mes)[1])
@@ -324,15 +398,19 @@ def calcular(ruta, periodo, jornadas, fechas_excluidas=(), salidas_excepcionales
             if not ident and not nombre:
                 continue
             key = ("id", ident) if ident else ("nombre", clave(nombre))
-            doc = docs.setdefault(key, {"id": ident, "nombre": nombre, "schedule": {}, "issues": []})
+            doc = docs.setdefault(key, {"id": ident, "nombre": nombre, "schedule": {}, "free_days": set(), "issues": []})
             if not doc["nombre"] and nombre:
                 doc["nombre"] = nombre
             if dia not in _DIAS:
                 doc["issues"].append("Horario incompleto o inválido en HORARIOS AE.")
                 continue
-            ent, sal = hora(fila[indices[col_ent]].value), hora(fila[indices[col_sal]].value)
-            if ent is None and sal is None:
-                doc["issues"].append(f"Horario incompleto o inválido en {dia}.")
+            entrada_raw = fila[indices[col_ent]].value
+            salida_raw = fila[indices[col_sal]].value
+            entrada_vacia = entrada_raw is None or (isinstance(entrada_raw, str) and not entrada_raw.strip())
+            salida_vacia = salida_raw is None or (isinstance(salida_raw, str) and not salida_raw.strip())
+            ent, sal = hora(entrada_raw), hora(salida_raw)
+            if entrada_vacia and salida_vacia:
+                doc["free_days"].add(dia)
                 continue
             if ent is None or sal is None or sal <= ent:
                 doc["issues"].append(f"Horario incompleto o inválido en {dia}.")
@@ -340,7 +418,7 @@ def calcular(ruta, periodo, jornadas, fechas_excluidas=(), salidas_excepcionales
             else:
                 doc["schedule"].setdefault(dia, []).append((ent, sal))
 
-        dedicaciones = _dedicaciones(libro)
+        dedicaciones = _dedicaciones(libro, hoja_dedicacion)
         biometricas, advertencias_biometricas = _leer_permisos(libro, periodo, hoja_biometrico)
     finally:
         libro.close()
@@ -359,7 +437,14 @@ def calcular(ruta, periodo, jornadas, fechas_excluidas=(), salidas_excepcionales
             for dia, turnos in origen["schedule"].items():
                 destino["schedule"].setdefault(dia, []).extend(turnos)
             destino["issues"].extend(origen["issues"])
+            destino["free_days"].update(origen["free_days"])
             docs.pop(key_nombre, None)
+
+    for doc in docs.values():
+        resolucion, conflicto = _resolver_identificacion(doc, dedicaciones)
+        if resolucion:
+            doc["id"] = resolucion
+        doc["id_conflicto"] = bool(conflicto)
 
     jornada_id, jornada_nombre = {}, {}
     for j in jornadas:
@@ -423,17 +508,25 @@ def calcular(ruta, periodo, jornadas, fechas_excluidas=(), salidas_excepcionales
             if not jornada.revision_sin_fecha and inicio_mes <= jornada.fecha <= fin_mes:
                 jdia.setdefault(jornada.fecha, []).append(jornada)
         dedic = _buscar_dedicacion(doc, dedicaciones, id_alternativo)
-        horario_valido = any(turno is not None for turnos in doc["schedule"].values() for turno in turnos)
+        horario_valido = (
+            any(turno is not None for turnos in doc["schedule"].values() for turno in turnos)
+        )
         issues = list(dict.fromkeys([*doc["issues"], *avisos_permiso_por_doc[id(doc)]]))
-        if not horario_valido:
-            issues = [issue for issue in issues if not issue.startswith("Horario incompleto o inválido en ")]
         ids_dedicacion = {d["id"] for d in dedic if d["id"]}
         if not identificacion and len(ids_dedicacion) == 1:
             identificacion = next(iter(ids_dedicacion))
-        elif identificacion and ids_dedicacion and identificacion not in ids_dedicacion:
+        elif doc.get("id_conflicto") or (
+            identificacion and ids_dedicacion and identificacion not in ids_dedicacion
+        ):
             issues.append("Identificación en conflicto.")
         if not horario_valido:
-            issues.append("Sin horario válido.")
+            tiene_horario_parcial = any(
+                turno is None for turnos in doc["schedule"].values() for turno in turnos
+            )
+            if doc["free_days"] and not doc["schedule"] and not tiene_horario_parcial:
+                issues.append("No tiene horario asignado.")
+            else:
+                issues.append("Sin horario válido.")
         if identidad_pendiente:
             issues.append("Identificación pendiente.")
         permisos_fecha = {}
@@ -527,7 +620,7 @@ def calcular(ruta, periodo, jornadas, fechas_excluidas=(), salidas_excepcionales
             intervalos_justificados = _restar_intervalos(unidos, ajustados)
             jornadas_fecha = jdia.get(fecha, [])
             j = jornadas_fecha[0] if jornadas_fecha else None
-            intervalos_marca, marcacion_defectuosa = _intervalos_biometricos(jornadas_fecha)
+            intervalos_marca, marcacion_defectuosa, tipo_marcacion = _intervalos_biometricos(jornadas_fecha)
             registered = recognized = additional = missing = pending = worked = 0
             registered = sum(_minutos(a, b) for a, b in intervalos_marca)
             estado = "sin horario"
@@ -583,6 +676,7 @@ def calcular(ruta, periodo, jornadas, fechas_excluidas=(), salidas_excepcionales
                 "permiso_pendiente": permiso_pendiente and plan > 0 and fecha not in fechas_no_laborables,
                 "marcacion_incompleta": bool(marcacion_defectuosa and due > 0
                                                and plan > 0 and fecha not in fechas_no_laborables),
+                "tipo_marcacion": tipo_marcacion,
                 "intervalos_validos_contabilizados": bool(intervalos_marca),
                 "motivo_excepcion": motivo, "estado": estado})
 
@@ -619,7 +713,8 @@ def calcular(ruta, periodo, jornadas, fechas_excluidas=(), salidas_excepcionales
                 or sumas["justificadas"] != sum(s["justificadas"] for s in semanas_doc)):
             issues.append("Inconsistencia interna: los totales diarios no coinciden con la suma de componentes.")
         habitual = sum(_minutos(a, b) for turnos in doc["schedule"].values() for turno in turnos if turno for a, b in (turno,))
-        if horario_valido and hsemanales is not None and habitual != hsemanales:
+        tiene_turnos = any(turno is not None for turnos in doc["schedule"].values() for turno in turnos)
+        if tiene_turnos and horario_valido and hsemanales is not None and habitual != hsemanales:
             issues.append(
                 f"Horario asignado: {_fmt_dedicacion(habitual)}; dedicación: {_fmt_dedicacion(hsemanales)}."
             )
@@ -627,6 +722,9 @@ def calcular(ruta, periodo, jornadas, fechas_excluidas=(), salidas_excepcionales
         permisos_observacion = []
         fechas_incompletas = []
         fechas_incompletas_parciales = []
+        fechas_sin_marcaciones = []
+        fechas_falta_entrada = []
+        fechas_falta_salida = []
         for d in diario:
             fecha_dia = d["fecha"]
             if d["justificadas_salida"]:
@@ -635,9 +733,17 @@ def calcular(ruta, periodo, jornadas, fechas_excluidas=(), salidas_excepcionales
                     obs.append(f"{fecha_dia:%d/%m}: salida autorizada {corte:%H:%M} \u2014 {_fmt(d['justificadas_salida'])} h justificadas.")
             if d["motivo_excepcion"] == "Fecha excluida" and d["planificadas"]:
                 obs.append(f"{fecha_dia:%d/%m}: fecha excluida.")
-            if d["marcacion_incompleta"] and d["planificadas"]:
-                destino = fechas_incompletas_parciales if d["intervalos_validos_contabilizados"] else fechas_incompletas
-                destino.append(fecha_dia)
+            tipo_marcacion = d["tipo_marcacion"]
+            if d["planificadas"] and d["por_cumplir"] and fecha_dia not in fechas_no_laborables:
+                if tipo_marcacion == "sin marcaciones":
+                    fechas_sin_marcaciones.append(fecha_dia)
+                elif tipo_marcacion == "falta entrada":
+                    fechas_falta_entrada.append(fecha_dia)
+                elif tipo_marcacion == "falta salida":
+                    fechas_falta_salida.append(fecha_dia)
+                elif d["marcacion_incompleta"]:
+                    destino = fechas_incompletas_parciales if d["intervalos_validos_contabilizados"] else fechas_incompletas
+                    destino.append(fecha_dia)
             if d["permiso_pendiente"] or d["justificadas_permiso"]:
                 permisos_dia = permisos_fecha.get(fecha_dia, [])
                 tipos = sorted({p["tipo"] for p in permisos_dia}) or ["permiso"]
@@ -673,10 +779,29 @@ def calcular(ruta, periodo, jornadas, fechas_excluidas=(), salidas_excepcionales
             periodo_permiso = (grupo["inicio"].strftime("%d/%m") if grupo["inicio"] == grupo["fin"]
                                else f"{grupo['inicio']:%d}\u2013{grupo['fin']:%d/%m}")
             if grupo["estado"] == "pendiente":
-                texto = f"{periodo_permiso}: permiso {grupo['tipo']} pendiente de validaci\u00f3n"
-                obs.append(texto + ".")
+                tipo_permiso = str(grupo["tipo"]).strip()
+                tipo_permiso = "permiso" if clave(tipo_permiso) == clave("permiso") else tipo_permiso
+                if clave(tipo_permiso) == clave("permiso"):
+                    obs.append(f"{periodo_permiso}: permiso pendiente de validaci\u00f3n.")
+                else:
+                    obs.append(f"{periodo_permiso}: permiso {tipo_permiso} pendiente de validaci\u00f3n.")
             else:
                 obs.append(f"{periodo_permiso}: permiso {grupo['tipo']} \u2014 {_fmt(grupo['minutos'])} h justificadas.")
+        for fechas, etiqueta in (
+            (fechas_sin_marcaciones, "sin marcaciones"),
+            (fechas_falta_entrada, "falta entrada"),
+            (fechas_falta_salida, "falta salida"),
+        ):
+            grupos_marcacion = []
+            for fecha_marcacion in fechas:
+                if grupos_marcacion and (fecha_marcacion - grupos_marcacion[-1]["fin"]).days == 1:
+                    grupos_marcacion[-1]["fin"] = fecha_marcacion
+                else:
+                    grupos_marcacion.append({"inicio": fecha_marcacion, "fin": fecha_marcacion})
+            for grupo in grupos_marcacion:
+                rango = (grupo["inicio"].strftime("%d/%m") if grupo["inicio"] == grupo["fin"]
+                         else f"{grupo['inicio']:%d}\u2013{grupo['fin']:%d/%m}")
+                obs.append(f"{rango}: {etiqueta}; jornada no contabilizada.")
         for fechas, texto_unico, texto_grupo in (
             (fechas_incompletas, "jornada no contabilizada", "jornadas no contabilizadas"),
             (fechas_incompletas_parciales, "solo se contabilizan intervalos válidos",

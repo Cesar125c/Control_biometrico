@@ -748,7 +748,7 @@ def inspeccionar_libro(ruta):
     """Detecta hojas compatibles y periodos por hoja, abriendo el libro en lectura."""
     libro = load_workbook(ruta, read_only=True, data_only=True)
     try:
-        compatibles = {"biometrico": {}, "horarios": {}}
+        compatibles = {"biometrico": {}, "horarios": {}, "dedicacion": {}}
         periodos_por_hoja = {}
         errores_periodo = {}
         fechas_invalidas = {}
@@ -757,6 +757,11 @@ def inspeccionar_libro(ruta):
             compatibles["biometrico"][hoja.title] = {"fila": fila_b, "faltantes": faltantes_b}
             fila_h, faltantes_h = _encabezados_disponibles(hoja, ENCABEZADOS_HORARIOS, REQUERIDOS_HORARIOS)
             compatibles["horarios"][hoja.title] = {"fila": fila_h, "faltantes": faltantes_h}
+            fila_d, faltantes_d = _encabezados_disponibles(
+                hoja, ENCABEZADOS_DEDICACION,
+                ("Apellidos y nombres", "Horas devengar"),
+            )
+            compatibles["dedicacion"][hoja.title] = {"fila": fila_d, "faltantes": faltantes_d}
             if fila_b is None:
                 continue
             _, indices = _localizar_encabezados(hoja, ENCABEZADOS_BIOMETRICO, REQUERIDOS_BIOMETRICO)
@@ -788,10 +793,14 @@ def inspeccionar_libro(ruta):
         libro.close()
 
 
-def inspeccionar_excel(ruta, hoja_biometrico="BIOMETRICO", hoja_horarios="HORARIOS AE"):
+def inspeccionar_excel(ruta, hoja_biometrico="BIOMETRICO", hoja_horarios="HORARIOS AE",
+                       hoja_dedicacion=None):
     """Valida las hojas elegidas y devuelve los periodos biometricos detectados."""
     inspeccion = inspeccionar_libro(ruta)
-    for rol, nombre in (("biometrico", hoja_biometrico), ("horarios", hoja_horarios)):
+    roles = (("biometrico", hoja_biometrico), ("horarios", hoja_horarios))
+    if hoja_dedicacion:
+        roles += (("dedicacion", hoja_dedicacion),)
+    for rol, nombre in roles:
         info = next((datos for titulo, datos in inspeccion["compatibles"][rol].items()
                      if clave(titulo) == clave(nombre)), None)
         if info is None:

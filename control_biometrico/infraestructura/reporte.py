@@ -113,7 +113,7 @@ def exportar(path, periodo, filas_por_hoja, cumplimiento=None):
         total_con_novedades = len(docentes_con_novedades)
         total_sin_novedades = total_analizados - total_con_novedades
         hoja.merge_cells("A1:I1")
-        hoja["A1"] = "NOVEDADES DE CUMPLIMIENTO DE HORAS DOCENTES"
+        hoja["A1"] = f"NOVEDADES DE CUMPLIMIENTO DE HORAS DOCENTES · {periodo}"
         hoja.merge_cells("A2:I2")
         hoja["A2"] = (
             f"Docentes analizados: {total_analizados} | "
@@ -155,6 +155,7 @@ def exportar(path, periodo, filas_por_hoja, cumplimiento=None):
             for celda in hoja[numero]:
                 celda.alignment = Alignment(wrap_text=True, vertical="top")
                 celda.border = Border(bottom=Side(style="hair", color="D0D7DE"))
+            hoja.cell(numero, 1).number_format = "@"
             for indice in range(4, 8):
                 hoja.cell(numero, indice).number_format = "[h]:mm"
             color = "FFF2CC" if fila.get("revisar") else "FCE4D6" if fila.get("faltantes", 0) else "E2F0D9"
