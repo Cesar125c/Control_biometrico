@@ -10,6 +10,7 @@ from control_biometrico.dominio.modelos import Jornada
 from control_biometrico.infraestructura.reporte import exportar
 from control_biometrico.infraestructura.lector_excel import cargar, inspeccionar_libro
 from control_biometrico.aplicacion.servicio import generar
+from control_biometrico.presentacion.ventana import generar_plantilla_ayuda
 
 
 class CumplimientoHorasTests(unittest.TestCase):
@@ -1001,6 +1002,39 @@ class CumplimientoHorasTests(unittest.TestCase):
         self.assertEqual((jornadas[0].cedula, jornadas[0].entrada_real, jornadas[0].salida_real), ("00123", time(10), time(15)))
         filas = generar(jornadas)
         self.assertEqual(set(filas), {"Marcaciones", "Atrasos", "Salidas anticipadas", "Horas extra"})
+
+    def test_plantilla_ayuda_genera_fuentes_compatibles(self):
+        ruta = Path(self.tmp.name) / "plantilla_ayuda.xlsx"
+        generar_plantilla_ayuda(ruta)
+        inspeccion = inspeccionar_libro(ruta)
+        libro = load_workbook(ruta)
+        self.assertEqual(set(libro.sheetnames), {"BIOMETRICO", "HORARIOS AE", "DEDICACION"})
+        libro.close()
+        for rol in ("biometrico", "horarios", "dedicacion"):
+            self.assertTrue(any(
+                not datos["faltantes"]
+                for datos in inspeccion["compatibles"][rol].values()
+            ))
+        jornadas = cargar(ruta, "03/2026")
+        filas = calcular(
+            ruta, "03/2026", jornadas,
+            hoja_horarios="HORARIOS AE",
+            hoja_biometrico="BIOMETRICO",
+            hoja_dedicacion="DEDICACION",
+        )
+        self.assertTrue(filas)
+
+    def test_plantilla_ayuda_conserva_marcaciones_incompletas(self):
+        ruta = Path(self.tmp.name) / "plantilla_ayuda_incompleta.xlsx"
+        generar_plantilla_ayuda(ruta)
+        libro = load_workbook(ruta)
+        hoja = libro["BIOMETRICO"]
+        filas = list(hoja.iter_rows(min_row=2, values_only=True))
+        self.assertEqual(len(filas), 4)
+        self.assertEqual((filas[1][3], filas[1][4]), (time(8), None))
+        self.assertEqual((filas[2][3], filas[2][4]), (None, time(16)))
+        self.assertEqual((filas[3][3], filas[3][4]), (None, None))
+        libro.close()
 
     def test_las_cuatro_hojas_existentes_no_cambian(self):
         filas = {

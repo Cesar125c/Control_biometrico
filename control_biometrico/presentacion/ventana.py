@@ -7,6 +7,8 @@ import re
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
 
 from control_biometrico.aplicacion.servicio import generar
 from control_biometrico.dominio.nombres import clave
@@ -40,6 +42,67 @@ _ROJO = "#B42318"
 _VERDE = "#16803C"
 _AZUL_BARRA = "#3478D4"
 _GRIS_GRAFICO = "#D0D5DD"
+
+
+def generar_plantilla_ayuda(ruta):
+    libro = Workbook()
+    biometrico = libro.active
+    biometrico.title = "BIOMETRICO"
+    biometrico.append([
+        "3. Apellidos y nombres", "4. Cedula", "7. Fecha",
+        "8. Marc/Ent", "9. Marc/Sal", "9. Observaciones",
+        "CCV", "SCV", "10. Justificacion",
+    ])
+    biometrico.append([
+        "DOCENTE EJEMPLO", "0123456789", date(2026, 3, 2),
+        time(8), time(16), "", "", "", "",
+    ])
+    biometrico.append([
+        "DOCENTE EJEMPLO", "0123456789", date(2026, 3, 3),
+        time(8), "", "", "", "", "",
+    ])
+    biometrico.append([
+        "DOCENTE EJEMPLO", "0123456789", date(2026, 3, 4),
+        "", time(16), "", "", "", "",
+    ])
+    biometrico.append([
+        "DOCENTE EJEMPLO", "0123456789", date(2026, 3, 5),
+        "", "", "Sin marcación", "", "", "",
+    ])
+
+    horarios = libro.create_sheet("HORARIOS AE")
+    horarios.append([
+        "Docente", "Dia", "Hora de entrada", "Hora de salida",
+        "Feriados", "Cedula",
+    ])
+    for dia in ("LUNES", "MARTES", "MIERCOLES", "JUEVES", "VIERNES"):
+        horarios.append([
+            "DOCENTE EJEMPLO", dia, time(8), time(16), "", "0123456789",
+        ])
+    horarios.append(["DOCENTE EJEMPLO", "SABADO", None, None, "", "0123456789"])
+
+    dedicacion = libro.create_sheet("DEDICACION")
+    dedicacion.append([
+        "Identificacion", "Apellidos y nombres",
+        "Descripcion", "Horas devengar",
+    ])
+    dedicacion.append(["0123456789", "DOCENTE EJEMPLO", "JORNADA COMPLETA", 40])
+
+    for hoja in libro.worksheets:
+        for celda in hoja[1]:
+            celda.font = Font(bold=True, color="FFFFFF")
+            celda.fill = PatternFill("solid", fgColor="176B6B")
+            celda.alignment = Alignment(wrap_text=True, vertical="center")
+        hoja.freeze_panes = "A2"
+        hoja.auto_filter.ref = hoja.dimensions
+        for fila in hoja.iter_rows(min_row=1):
+            for celda in fila:
+                celda.alignment = Alignment(wrap_text=True, vertical="top")
+        for columna in hoja.iter_cols():
+            hoja.column_dimensions[columna[0].column_letter].width = 24
+
+    libro.save(ruta)
+    return Path(ruta)
 
 
 def _identidades_por_nombre(jornadas):
@@ -517,6 +580,10 @@ class VentanaControlBiometrico:
         ttk.Button(
             inicio, text="Ver formato del Excel", command=self._mostrar_guia_excel
         ).grid(row=0, column=1, sticky="e")
+        ttk.Button(
+            inicio, text="Funcionamiento e indicaciones",
+            command=self._mostrar_guia_funcionamiento,
+        ).grid(row=0, column=2, sticky="e", padx=(8, 0))
         inicio.bind(
             "<Configure>",
             lambda evento: self._guia_inicio_label.configure(
@@ -1414,150 +1481,446 @@ class VentanaControlBiometrico:
         dialogo = tk.Toplevel(self.root)
         dialogo.title("Formato del Excel")
         dialogo.transient(self.root)
-        dialogo.geometry("1040x760")
-        dialogo.minsize(760, 600)
+        dialogo.geometry("1100x760")
+        dialogo.minsize(820, 620)
         contenedor = ttk.Frame(dialogo, padding=16)
         contenedor.pack(fill="both", expand=True)
         contenedor.columnconfigure(0, weight=1)
         contenedor.rowconfigure(1, weight=1)
-
         ttk.Label(
-            contenedor,
-            text=(
-                "Usa un libro Excel por mes. Los nombres de las pestañas pueden variar; "
-                "el lector valida sus encabezados. Los encabezados requeridos deben aparecer "
-                "juntos en una fila, aunque no sea la primera. Observaciones, justificación y feriados son opcionales."
-            ),
-            wraplength=980,
-            justify="left",
-        ).grid(row=0, column=0, sticky="ew", pady=(0, 10))
+            contenedor, text="Formato del Excel",
+            font=("Segoe UI Semibold", 15),
+        ).grid(row=0, column=0, sticky="w", pady=(0, 10))
 
         pestañas = ttk.Notebook(contenedor)
         pestañas.grid(row=1, column=0, sticky="nsew")
 
-        definiciones = {
-            "3. Apellidos y nombres": ("Obligatoria", "Identifica al docente; se usa como respaldo si el cruce por cédula no está disponible.", "Docente de ejemplo"),
-            "4. Cedula": ("Obligatoria", "Cédula del docente en BIOMETRICO.", "0123456789"),
-            "7. Fecha": ("Obligatoria", "Fecha real de la jornada; determina el período del reporte.", "02/03/2026"),
-            "8. Marc/Ent": ("Obligatoria", "Timbre de entrada. Puede estar vacío si no se marcó.", "07:51"),
-            "9. Marc/Sal": ("Obligatoria", "Timbre de salida. Puede estar vacío si no se marcó.", "16:05"),
-            "9. Observaciones": ("Opcional", "Texto informativo asociado al registro.", "—"),
-            "10. Justificacion": ("Opcional", "Justificación asociada al registro.", "—"),
-            "Docente": ("Obligatoria", "Nombre que se cruza con BIOMETRICO.", "Docente de ejemplo"),
-            "Dia": ("Obligatoria", "Día de semana del turno; se compara en español.", "LUNES"),
-            "Hora de entrada": ("Obligatoria", "Hora programada de entrada; puede quedar vacía, pero se marcará el horario para revisión.", "08:00"),
-            "Hora de salida": ("Obligatoria", "Hora programada de salida; puede quedar vacía, pero se marcará el horario para revisión.", "16:00"),
-            "Feriados": ("Opcional", "Fechas de feriado configuradas en el horario.", "—"),
-        }
-
-        def agregar_pestaña(titulo, encabezados, ejemplo, opcional=()):
-            pagina = ttk.Frame(pestañas, padding=12)
-            pagina.columnconfigure(0, weight=1)
-            pagina.rowconfigure(1, weight=1)
-            pestañas.add(pagina, text=titulo)
-            tabla = ttk.Treeview(
-                pagina, columns=("encabezado", "requisito", "uso", "ejemplo"),
-                show="headings", height=len(encabezados) + len(opcional),
-            )
-            columnas = (
-                ("encabezado", "Encabezado reconocido", 205),
-                ("requisito", "Requisito", 100),
-                ("uso", "Para qué se usa", 430),
-                ("ejemplo", "Ejemplo", 180),
-            )
-            for columna, texto, ancho in columnas:
-                tabla.heading(columna, text=texto)
-                tabla.column(columna, width=ancho, minwidth=90, anchor="w", stretch=True)
-            tabla.grid(row=0, column=0, sticky="nsew")
-            barra = ttk.Scrollbar(pagina, orient="vertical", command=tabla.yview)
-            tabla.configure(yscrollcommand=barra.set)
-            barra.grid(row=0, column=1, sticky="ns")
-            for encabezado in encabezados:
-                requisito, uso, valor = definiciones[encabezado]
-                tabla.insert("", "end", values=(encabezado, requisito, uso, valor))
-            for encabezado, uso, valor in opcional:
-                tabla.insert("", "end", values=(encabezado, "Opcional", uso, valor))
-
-            fila_ejemplo = ttk.LabelFrame(pagina, text="Fila ficticia", padding=8)
-            fila_ejemplo.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
-            fila_ejemplo.columnconfigure(0, weight=1)
-            ttk.Label(
-                fila_ejemplo, text=" | ".join(ejemplo), wraplength=930, justify="left"
-            ).grid(row=0, column=0, sticky="ew")
-            ttk.Label(
-                pagina,
-                text=(
-                    "Los encabezados se reconocen sin distinguir mayúsculas, tildes ni espacios repetidos. "
-                    "Observaciones y Justificación son opcionales; cuando existen, sus valores pueden quedar vacíos."
-                    if titulo == "Timbradas" else
-                    "Las horas pueden estar vacías en una fila; si falta una, el análisis generará una alerta de horario incompleto. "
-                    "Si ambas están vacías, ese día no crea un turno."
-                ),
-                style="Muted.TLabel", wraplength=940, justify="left",
-            ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
-
-        agregar_pestaña(
-            "Timbradas", ENCABEZADOS_BIOMETRICO,
-            (
-                "3. Apellidos y nombres: Docente de ejemplo",
-                "4. Cedula: 0123456789",
-                "7. Fecha: 02/03/2026",
-                "8. Marc/Ent: 07:51",
-                "9. Marc/Sal: 16:05",
-                "9. Observaciones: —",
-                "10. Justificacion: —",
-            ),
-        )
-        agregar_pestaña(
-            "Horarios", ENCABEZADOS_HORARIOS,
-            (
-                "Docente: Docente de ejemplo",
-                "Cédula: 0123456789",
-                "Dia: LUNES",
-                "Hora de entrada: 08:00",
-                "Hora de salida: 16:00",
-                "Feriados: —",
-            ),
-            opcional=(
-                ("Cedula / Cédula", "Permite cruzar por identidad con mayor seguridad.", "0123456789"),
-                ("Numero de cedula", "Nombre alternativo opcional para la columna de cédula.", "0123456789"),
-                ("Nro de cedula", "Otro nombre alternativo aceptado para la cédula.", "0123456789"),
-            ),
-        )
-
-        guia = ttk.LabelFrame(contenedor, text="Proceso", padding=12)
-        guia.grid(row=2, column=0, sticky="ew", pady=(10, 0))
-        texto_proceso = (
-            "1. Selecciona el Excel y revisa qué hojas quedaron asignadas.\n"
-            "2. Indica el mes y el año en formato MM/AAAA.\n"
-            "3. Agrega las fechas excluidas y los cierres anticipados si corresponden.\n"
-            "4. Genera el reporte y consulta «Alertas del análisis» si hay datos por revisar."
-        )
-        ttk.Label(guia, text=texto_proceso, justify="left").grid(
-            row=0, column=0, sticky="w"
-        )
+        general = ttk.Frame(pestañas, padding=12)
+        pestañas.add(general, text="Información general")
+        general.columnconfigure(0, weight=1)
         ttk.Label(
-            guia,
-            text=(
-                "Si una hoja no es compatible, selecciónala para ver las columnas faltantes y elige otra hoja o corrige el encabezado. "
-                "Si el período detectado no coincide, revisa «Período del archivo» y elige el período solicitado. "
-                "El libro de referencia permite 03/2030 → 03/2026 conservando mes y día; para otros años el programa pide confirmar el año de origen."
-            ),
-            style="Muted.TLabel", wraplength=960, justify="left",
-        ).grid(row=1, column=0, sticky="ew", pady=(8, 0))
-        ttk.Label(
-            guia,
-            text=(
-                "Las hojas pueden llamarse, por ejemplo, Timbradas y Cronograma si sus columnas son compatibles. "
-                "También puedes seleccionar DEDICACION o una hoja equivalente para habilitar el cumplimiento de horas. "
-                "El programa propone las hojas; puedes corregirlas antes de generar. Las hojas adicionales se ignoran."
-            ),
-            style="Muted.TLabel", wraplength=960, justify="left",
-        ).grid(row=2, column=0, sticky="ew", pady=(6, 0))
-        ttk.Button(contenedor, text="Cerrar", command=dialogo.destroy).grid(
-            row=3, column=0, sticky="e", pady=(10, 0)
+            general,
+            text=("Admite archivos .xlsx y .xlsm. El programa necesita tres fuentes: "
+                  "BIOMETRICO para registros reales, HORARIOS AE para docentes y turnos "
+                  "y DEDICACION para carga horaria semanal."),
+            wraplength=960, justify="left",
+        ).grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        resumen = ttk.Treeview(
+            general, columns=("hoja", "proposito", "estado"),
+            show="headings", height=4,
         )
+        resumen.heading("hoja", text="Pestaña")
+        resumen.heading("proposito", text="Propósito")
+        resumen.heading("estado", text="Uso")
+        resumen.column("hoja", width=180)
+        resumen.column("proposito", width=420)
+        resumen.column("estado", width=240)
+        for fila in (
+            ("BIOMETRICO", "Registros reales de asistencia.", "Obligatoria para los cuatro análisis biométricos"),
+            ("HORARIOS AE", "Docentes y turnos programados.", "Obligatoria; determina qué docentes se analizan"),
+            ("DEDICACION", "Carga horaria semanal.", "Sin ella no se genera Cumplimiento de horas"),
+        ):
+            resumen.insert("", "end", values=fila)
+        resumen.grid(row=1, column=0, sticky="ew")
+        ttk.Label(
+            general,
+            style="Muted.TLabel",
+            text=("Los nombres de pestaña pueden variar si el usuario los selecciona manualmente. "
+                  "Los encabezados se reconocen con mayúsculas, tildes y espacios normalizados."),
+            wraplength=960, justify="left",
+        ).grid(row=2, column=0, sticky="w", pady=(10, 0))
+
+        self._agregar_pagina_formato_biometrico(pestañas)
+        self._agregar_pagina_formato_horarios(pestañas)
+        self._agregar_pagina_formato_dedicacion(pestañas)
+
+        acciones = ttk.Frame(contenedor)
+        acciones.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+        estado = tk.StringVar(value="")
+        ttk.Label(acciones, textvariable=estado, style="Success.TLabel").pack(side="left")
+
+        def guardar():
+            ruta = filedialog.asksaveasfilename(
+                parent=dialogo,
+                title="Guardar plantilla de ejemplo",
+                defaultextension=".xlsx",
+                filetypes=[("Libro Excel", "*.xlsx")],
+                initialfile="plantilla_control_biometrico.xlsx",
+            )
+            if not ruta:
+                return
+            try:
+                generar_plantilla_ayuda(ruta)
+                inspeccion = inspeccionar_libro(ruta)
+                if not all(any(not datos["faltantes"] for datos in inspeccion["compatibles"][rol].values())
+                           for rol in ("biometrico", "horarios", "dedicacion")):
+                    raise ValueError("La plantilla no contiene todas las estructuras reconocidas.")
+                estado.set(f"Plantilla guardada y validada: {Path(ruta).name}")
+            except Exception as error:
+                estado.set(f"No se pudo guardar la plantilla: {error}")
+
+        ttk.Button(acciones, text="Guardar plantilla de ejemplo", command=guardar).pack(side="left")
+        ttk.Button(acciones, text="Cerrar", command=dialogo.destroy).pack(side="right")
+        self._configurar_desplazamiento_ayuda(dialogo)
         dialogo.focus_set()
+
+    def _agregar_pagina_formato_biometrico(self, pestañas):
+        pagina = ttk.Frame(pestañas, padding=12)
+        pestañas.add(pagina, text="BIOMETRICO")
+        pagina.columnconfigure(0, weight=1)
+        ttk.Label(
+            pagina,
+            text="Registros reales de asistencia. Las identificaciones deben conservar ceros iniciales.",
+            wraplength=980,
+            justify="left",
+        ).grid(row=0, column=0, sticky="w", pady=(0, 8))
+        tabla = ttk.Treeview(
+            pagina,
+            columns=("nombre", "fecha", "entrada", "salida", "tipo"),
+            show="headings",
+            height=4,
+        )
+        for columna, titulo, ancho in (
+            ("nombre", "Identificación y nombre", 220),
+            ("fecha", "Fecha", 110),
+            ("entrada", "Entrada", 100),
+            ("salida", "Salida", 100),
+            ("tipo", "Caso", 280),
+        ):
+            tabla.heading(columna, text=titulo)
+            tabla.column(columna, width=ancho, minwidth=80, anchor="w")
+        for fila in (
+            ("0123456789 · DOCENTE EJEMPLO", "02/03/2026", "08:00", "16:00", "Marcación completa"),
+            ("0123456789 · DOCENTE EJEMPLO", "03/03/2026", "08:00", "", "Entrada sin salida"),
+            ("0123456789 · DOCENTE EJEMPLO", "04/03/2026", "", "16:00", "Salida sin entrada"),
+            ("0123456789 · DOCENTE EJEMPLO", "05/03/2026", "", "", "Ausencia de marcaciones"),
+        ):
+            tabla.insert("", "end", values=fila)
+        tabla.grid(row=1, column=0, sticky="nsew")
+        barra_x = ttk.Scrollbar(pagina, orient="horizontal", command=tabla.xview)
+        tabla.configure(xscrollcommand=barra_x.set)
+        barra_x.grid(row=2, column=0, sticky="ew")
+
+        columnas = ttk.Treeview(
+            pagina,
+            columns=("campo", "estado", "tipo", "uso"),
+            show="headings",
+            height=9,
+        )
+        for columna, titulo, ancho in (
+            ("campo", "Campo", 220),
+            ("estado", "Estado", 110),
+            ("tipo", "Tipo / formato", 180),
+            ("uso", "Descripción", 420),
+        ):
+            columnas.heading(columna, text=titulo)
+            columnas.column(columna, width=ancho, minwidth=90, anchor="w")
+        for fila in (
+            ("3. Apellidos y nombres", "Obligatorio", "Texto", "Nombre completo reconocido por nombre."),
+            ("4. Cedula", "Obligatorio", "Texto preferido", "Identificación; conserva ceros iniciales."),
+            ("7. Fecha", "Obligatorio", "Fecha Excel / DD/MM/AAAA", "Fecha real de la jornada."),
+            ("8. Marc/Ent", "Obligatorio", "HH:MM", "Entrada real; vacío es posible."),
+            ("9. Marc/Sal", "Obligatorio", "HH:MM", "Salida real; vacío es posible."),
+            ("9. Observaciones", "Opcional", "Texto", "Observación asociada al registro."),
+            ("CCV", "Opcional", "Texto", "Permiso con cargo a vacaciones; debe estar autorizado."),
+            ("SCV", "Opcional", "Texto", "Permiso sin cargo a vacaciones; autorización independiente."),
+            ("10. Justificacion", "Opcional", "Texto", "Motivo o autorización; puede aportar duración o intervalo."),
+        ):
+            columnas.insert("", "end", values=fila)
+        columnas.grid(row=3, column=0, sticky="nsew", pady=(10, 0))
+
+    def _agregar_pagina_formato_horarios(self, pestañas):
+        pagina = ttk.Frame(pestañas, padding=12)
+        pestañas.add(pagina, text="HORARIOS AE")
+        pagina.columnconfigure(0, weight=1)
+        tabla = ttk.Treeview(
+            pagina,
+            columns=("docente", "dia", "entrada", "salida", "caso"),
+            show="headings",
+            height=7,
+        )
+        for columna, titulo, ancho in (
+            ("docente", "Docente", 220),
+            ("dia", "Día", 110),
+            ("entrada", "Entrada", 100),
+            ("salida", "Salida", 100),
+            ("caso", "Tipo", 260),
+        ):
+            tabla.heading(columna, text=titulo)
+            tabla.column(columna, width=ancho, minwidth=80, anchor="w")
+        for fila in (
+            ("DOCENTE EJEMPLO", "LUNES", "08:00", "16:00", "Jornada completa"),
+            ("DOCENTE EJEMPLO", "MARTES", "08:00", "12:00", "Media jornada"),
+            ("DOCENTE EJEMPLO", "MIERCOLES", "14:00", "18:00", "Horario distinto"),
+            ("DOCENTE EJEMPLO", "JUEVES", "", "", "Día libre"),
+            ("DOCENTE EJEMPLO", "VIERNES", "08:00", "", "Horario parcial inválido"),
+            ("DOCENTE EJEMPLO", "SABADO", "Texto", "16:00", "Valor inválido"),
+            ("OTRO DOCENTE", "LUNES", "", "", "Sin horario asignado"),
+        ):
+            tabla.insert("", "end", values=fila)
+        tabla.grid(row=0, column=0, sticky="nsew")
+
+        columnas = ttk.Treeview(
+            pagina, columns=("campo", "estado", "tipo", "uso"),
+            show="headings", height=6,
+        )
+        for columna, titulo, ancho in (
+            ("campo", "Campo", 220), ("estado", "Estado", 110),
+            ("tipo", "Tipo / formato", 180), ("uso", "Descripción", 420),
+        ):
+            columnas.heading(columna, text=titulo)
+            columnas.column(columna, width=ancho, minwidth=90, anchor="w")
+        for fila in (
+            ("Docente", "Obligatorio", "Texto", "Nombre que se cruza con BIOMETRICO."),
+            ("Dia", "Obligatorio", "Lunes a Domingo", "Determina el día programado."),
+            ("Hora de entrada", "Obligatorio", "HH:MM o vacío", "Entrada programada."),
+            ("Hora de salida", "Obligatorio", "HH:MM o vacío", "Salida programada."),
+            ("Feriados", "Opcional", "Fechas / lista", "Fechas excluidas configuradas."),
+            ("Cedula", "Opcional", "Texto", "Identificación alternativa inequívoca."),
+        ):
+            columnas.insert("", "end", values=fila)
+        columnas.grid(row=1, column=0, sticky="nsew", pady=(10, 0))
+        ttk.Label(
+            pagina,
+            style="Muted.TLabel",
+            text=("HORARIOS AE determina qué docentes se analizan. Dos horas vacías son día libre; "
+                  "una hora vacía o un valor inválido genera novedad. Sin ningún horario válido, "
+                  "el docente se muestra como No evaluable."),
+            wraplength=980, justify="left",
+        ).grid(row=2, column=0, sticky="w", pady=(8, 0))
+
+    def _agregar_pagina_formato_dedicacion(self, pestañas):
+        pagina = ttk.Frame(pestañas, padding=12)
+        pestañas.add(pagina, text="DEDICACION")
+        pagina.columnconfigure(0, weight=1)
+        ttk.Label(
+            pagina,
+            text="Carga horaria semanal · compatible con la pestaña DEDICACION.",
+            wraplength=980,
+        ).grid(row=0, column=0, sticky="w", pady=(0, 8))
+        tabla = ttk.Treeview(
+            pagina,
+            columns=("identificacion", "nombre", "descripcion", "horas"),
+            show="headings",
+            height=4,
+        )
+        for columna, titulo, ancho in (
+            ("identificacion", "Identificación", 180),
+            ("nombre", "Nombre", 220),
+            ("descripcion", "Descripción", 220),
+            ("horas", "Carga horaria semanal", 180),
+        ):
+            tabla.heading(columna, text=titulo)
+            tabla.column(columna, width=ancho, minwidth=100, anchor="w")
+        for fila in (
+            ("0123456789", "DOCENTE EJEMPLO", "TIEMPO COMPLETO", "40"),
+            ("9876543210", "DOCENTE MEDIO", "MEDIO TIEMPO", "20"),
+            ("1112223334", "DOCENTE PARCIAL", "TIEMPO PARCIAL", "12"),
+            ("5556667778", "DOCENTE HORAS", "DEDICACION ESPECIAL", "6"),
+        ):
+            tabla.insert("", "end", values=fila)
+        tabla.grid(row=1, column=0, sticky="nsew")
+
+        columnas = ttk.Treeview(
+            pagina, columns=("campo", "estado", "tipo", "uso"),
+            show="headings", height=5,
+        )
+        for columna, titulo, ancho in (
+            ("campo", "Campo", 220), ("estado", "Estado", 110),
+            ("tipo", "Tipo / formato", 180), ("uso", "Descripción", 420),
+        ):
+            columnas.heading(columna, text=titulo)
+            columnas.column(columna, width=ancho, minwidth=90, anchor="w")
+        for fila in (
+            ("Identificacion", "Opcional", "Texto", "Se recupera solo con correspondencia confiable."),
+            ("Apellidos y nombres", "Obligatorio", "Texto", "Nombre usado para vincular al docente."),
+            ("Descripcion", "Opcional", "Texto", "Tipo o descripción visible."),
+            ("Horas devengar", "Obligatorio", "Número decimal", "Carga semanal; 20 significa veinte horas."),
+        ):
+            columnas.insert("", "end", values=fila)
+        columnas.grid(row=2, column=0, sticky="nsew", pady=(10, 0))
+        ttk.Label(
+            pagina,
+            style="Muted.TLabel",
+            text=("La carga horaria semanal no reemplaza horarios individuales. "
+                  "La diferencia puede mostrarse como inconsistencia de planificación, "
+                  "pero no genera faltantes contractuales artificiales."),
+            wraplength=980, justify="left",
+        ).grid(row=3, column=0, sticky="w", pady=(8, 0))
+
+    def _mostrar_guia_funcionamiento(self):
+        dialogo = tk.Toplevel(self.root)
+        dialogo.title("Funcionamiento e indicaciones del programa")
+        dialogo.transient(self.root)
+        dialogo.geometry("1120x760")
+        dialogo.minsize(820, 620)
+        contenedor = ttk.Frame(dialogo, padding=16)
+        contenedor.pack(fill="both", expand=True)
+        contenedor.columnconfigure(0, weight=1)
+        contenedor.rowconfigure(1, weight=1)
+        ttk.Label(
+            contenedor,
+            text="Funcionamiento e indicaciones",
+            font=("Segoe UI Semibold", 15),
+        ).grid(row=0, column=0, sticky="w", pady=(0, 10))
+
+        pestañas = ttk.Notebook(contenedor)
+        pestañas.grid(row=1, column=0, sticky="nsew")
+
+        proceso = ttk.Frame(pestañas, padding=12)
+        pestañas.add(proceso, text="Proceso del sistema")
+        proceso.columnconfigure(0, weight=1)
+        pasos = (
+            "1. Selección del archivo.",
+            "2. Validación de BIOMETRICO, HORARIOS AE y DEDICACION.",
+            "3. Selección del período.",
+            "4. Configuración de fechas excluidas y salidas excepcionales.",
+            "5. Cruce de docentes, registros reales y horarios.",
+            "6. Ejecución de los cinco análisis.",
+            "7. Generación del reporte Excel.",
+        )
+        for fila in pasos:
+            ttk.Label(proceso, text=fila, wraplength=980).grid(
+                row=len(pasos) - len(pasos) + pasos.index(fila),
+                column=0, sticky="w", pady=3,
+            )
+        ttk.Label(
+            proceso,
+            style="Muted.TLabel",
+            text=("HORARIOS AE determina qué docentes se analizan. "
+                  "Carga horaria semanal es la dedicación contractual; "
+                  "horario asignado son los turnos individuales programados."),
+            wraplength=980, justify="left",
+        ).grid(row=8, column=0, sticky="w", pady=(12, 0))
+
+        reportes = ttk.Frame(pestañas, padding=12)
+        pestañas.add(reportes, text="Reportes generados")
+        reportes.columnconfigure(0, weight=1)
+        tabla = ttk.Treeview(
+            reportes,
+            columns=("reporte", "proposito", "calculo", "ejemplo", "interpretacion"),
+            show="headings",
+            height=5,
+        )
+        for columna, titulo, ancho in (
+            ("reporte", "Reporte", 180),
+            ("proposito", "Propósito", 220),
+            ("calculo", "Criterio real", 280),
+            ("ejemplo", "Ejemplo", 170),
+            ("interpretacion", "Interpretación", 280),
+        ):
+            tabla.heading(columna, text=titulo)
+            tabla.column(columna, width=ancho, minwidth=100, anchor="w")
+        filas_reportes = (
+            ("Marcaciones", "Detectar timbres faltantes", "Entrada o salida ausente e intervalos incompletos",
+             "Sin entrada: 1 día", "No se acredita la jornada incompleta"),
+            ("Atrasos", "Medir llegada posterior", "Entrada real menos entrada programada",
+             "08:15–08:00 = 15 min", "Se agrupa por persona y fecha"),
+            ("Salidas anticipadas", "Medir salida antes del cierre", "Cierre esperado menos salida real",
+             "16:00–15:30 = 30 min", "La salida excepcional reemplaza el cierre"),
+            ("Horas extra", "Medir tiempo posterior", "Salida real menos salida esperada",
+             "16:30–16:00 = 30 min", "No confirma Cumplimiento de horas"),
+            ("Cumplimiento de horas", "Comparar deber y evidencia", "Faltantes = exigibles − trabajadas",
+             "40:00 − 33:12 = 06:48", "Tiempo no acreditado; no es ausencia probada"),
+        )
+        for fila in filas_reportes:
+            tabla.insert("", "end", values=fila)
+        tabla.grid(row=0, column=0, sticky="nsew")
+        barra_x = ttk.Scrollbar(reportes, orient="horizontal", command=tabla.xview)
+        tabla.configure(xscrollcommand=barra_x.set)
+        barra_x.grid(row=1, column=0, sticky="ew")
+
+        excepciones = ttk.Frame(pestañas, padding=12)
+        pestañas.add(excepciones, text="Excepciones")
+        excepciones.columnconfigure(0, weight=1)
+        texto = tk.Text(
+            excepciones, wrap="word", height=20,
+            background=_BLANCO, foreground=_TEXTO,
+            font=("Segoe UI", 10), padx=12, pady=10,
+        )
+        barra = ttk.Scrollbar(excepciones, orient="vertical", command=texto.yview)
+        texto.configure(yscrollcommand=barra.set)
+        texto.grid(row=0, column=0, sticky="nsew")
+        barra.grid(row=0, column=1, sticky="ns")
+        texto.insert("1.0",
+            "FECHAS EXCLUIDAS\n"
+            "Una fecha excluida justifica el turno completo y no genera faltantes para ese día.\n\n"
+            "SALIDAS EXCEPCIONALES\n"
+            "Si existe un cierre autorizado posterior a la entrada y dentro del turno, "
+            "el tiempo entre el cierre y la salida programada se justifica.\n\n"
+            "JUSTIFICACIONES AUTORIZADAS\n"
+            "Solo permisos, suspensiones completas o intervalos verificables autorizados "
+            "reducen las horas por cumplir.\n\n"
+            "JUSTIFICACIONES PENDIENTES\n"
+            "Los permisos pendientes o ambiguos no reducen faltantes ni por cumplir.\n"
+        )
+        texto.configure(state="disabled")
+
+        indicaciones = ttk.Frame(pestañas, padding=12)
+        pestañas.add(indicaciones, text="Indicaciones")
+        indicaciones.columnconfigure(0, weight=1)
+        contenido = tk.Text(
+            indicaciones, wrap="word", height=20,
+            background=_BLANCO, foreground=_TEXTO,
+            font=("Segoe UI", 10), padx=12, pady=10,
+        )
+        barra_ind = ttk.Scrollbar(indicaciones, orient="vertical", command=contenido.yview)
+        contenido.configure(yscrollcommand=barra_ind.set)
+        contenido.grid(row=0, column=0, sticky="nsew")
+        barra_ind.grid(row=0, column=1, sticky="ns")
+        contenido.insert("1.0",
+            "HORAS EXIGIBLES, TRABAJADAS Y FALTANTES\n"
+            "Exigibles = planificadas − justificaciones autorizadas.\n"
+            "Trabajadas = duraciones biométricas válidas y elegibles.\n"
+            "Faltantes semanales = máximo(0, exigibles − trabajadas).\n"
+            "El mensual suma únicamente faltantes semanales.\n\n"
+            "COMPENSACIÓN\n"
+            "Las horas trabajadas pueden compensar déficit de otros días dentro de la misma semana. "
+            "Los excedentes no se trasladan a otra semana.\n\n"
+            "NO EVALUABLES Y FILTRO\n"
+            "Si no existe horario válido se incluye como No evaluable y no se inventan faltantes. "
+            "Cumplimiento excluye docentes sin faltantes ni inconsistencias reales.\n\n"
+            "INTERPRETACIÓN\n"
+            "Las horas faltantes representan tiempo no acreditado mediante evidencias válidas, "
+            "no necesariamente ausencia laboral confirmada.\n"
+        )
+        contenido.configure(state="disabled")
+
+        acciones = ttk.Frame(contenedor)
+        acciones.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+        ttk.Button(acciones, text="Cerrar", command=dialogo.destroy).pack(side="right")
+        self._configurar_desplazamiento_ayuda(dialogo)
+        dialogo.focus_set()
+
+    def _configurar_desplazamiento_ayuda(self, dialogo):
+        dialogo.bind("<MouseWheel>", self._rueda_ayuda, add="+")
+        dialogo.bind("<Button-4>", lambda evento: self._rueda_ayuda(evento, -1), add="+")
+        dialogo.bind("<Button-5>", lambda evento: self._rueda_ayuda(evento, 1), add="+")
+
+    def _rueda_ayuda(self, evento, direccion=None):
+        widget = evento.widget
+        try:
+            clase = widget.winfo_class()
+            if clase in ("Entry", "TEntry", "TCombobox", "Combobox", "Text", "Listbox", "Treeview", "Spinbox", "TSpinbox"):
+                return None
+        except tk.TclError:
+            pass
+        unidades = direccion
+        if unidades is None:
+            delta = getattr(evento, "delta", 0)
+            if not delta:
+                return "break"
+            unidades = (-1 if delta > 0 else 1) * max(1, abs(delta) // 120)
+        widget_actual = widget
+        while widget_actual is not None:
+            if isinstance(widget_actual, tk.Canvas):
+                widget_actual.yview_scroll(unidades, "units")
+                break
+            try:
+                widget_actual = widget_actual.master
+            except AttributeError:
+                break
+        return "break"
 
     def _seleccionar_excel(self):
         ruta = filedialog.askopenfilename(

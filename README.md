@@ -87,6 +87,3 @@ Para comparar con el flujo de consola:
 ```powershell
 py .\\main.py --console
 ```
-
-
-CESAR JAVIER CUE
