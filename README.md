@@ -17,7 +17,10 @@ El lector busca los encabezados originales:
   `8. Marc/Ent` y `9. Marc/Sal`. `9. Observaciones` y `10. Justificación`
   son opcionales. Los encabezados se detectan por nombre, aunque cambien de
   fila u orden, admitiendo alias normalizados para nombres, cédulas, fechas y
-  marcaciones.
+  marcaciones. Se admite que nombre y cédula estén repetidos en cada fila o
+  aparezcan solo al inicio del bloque del docente, incluso en celdas combinadas.
+  La identidad se recupera dentro del bloque y se reinicia al cambiar de docente
+  o encontrar `TOTAL HORAS MES`; esa fila de total no se procesa como marcación.
 - `HORARIOS AE`: `Docente`, `Dia`, `Hora de entrada` y `Hora de salida`;
   `Feriados` es opcional. La hoja `DOCENTES` es un catálogo y no crea turnos.
 
@@ -54,7 +57,36 @@ La pestaña de cumplimiento tiene nueve columnas: identificación, nombre,
 dedicación semanal, horas justificadas, horas por cumplir, horas trabajadas,
 horas faltantes, novedades semanales y observaciones.
 
+La ventana también ofrece la modalidad independiente **Horas trabajadas
+semanales**. Al cargar el Excel detecta todas sus pestañas y sugiere las hojas
+para registros biométricos, docentes a evaluar y horas semanales por devengar.
+Los nombres pueden ser personalizados: la detección usa alias normalizados y
+encabezados; si hay más de una coincidencia o ninguna, elige manualmente en los
+selectores. La misma hoja no se puede asignar a más de una función. El botón
+**Formato semanal** muestra los encabezados requeridos y permite guardar una
+plantilla de ejemplo.
+
+La hoja de registros biométricos requiere `Fecha`, `Entrada` y `Salida`;
+Identificación, nombre y `Horas` son opcionales si se reconocen. La lista de
+docentes requiere Identificación y nombre. La hoja de devengar requiere nombre
+docente y `Horas devengar`; la descripción es opcional. Se admiten las
+equivalencias existentes, encabezados en distinto orden y encabezados que no
+estén en la primera fila. Las pestañas originales `BIOMETRICO`, `DOCENTES` y
+`DEVENGAR` siguen siendo compatibles.
+
+La modalidad toma la lista de personas de la hoja de docentes seleccionada,
+suma intervalos biométricos por semanas de lunes a domingo y genera
+`horas_trabajadas_MM_AAAA.xlsx`. No aplica horarios, feriados ni topes
+contractuales y no ejecuta los reportes del análisis completo.
+
 Las pruebas sintéticas se ejecutan con `python -m unittest discover -s tests -v`.
+
+En esta modalidad se pueden agregar fechas no laborables del período desde el
+apartado **Días no laborables**; el listado es opcional y se puede quitar fecha
+por fecha. La dedicación semanal de `devengar` se distribuye en partes iguales
+entre lunes y viernes. El `Resumen de cumplimiento semanal` muestra solo las
+semanas en que el tiempo registrado quedó por debajo de esa referencia. Es una
+estimación proporcional porque el módulo no dispone de horarios individuales.
 
 ## Excepciones del período
 

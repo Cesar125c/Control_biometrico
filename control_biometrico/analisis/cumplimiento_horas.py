@@ -6,6 +6,7 @@ import re
 from openpyxl import load_workbook
 
 from control_biometrico.dominio.nombres import clave
+from control_biometrico.dominio.registros_biometricos import iterar_registros_biometricos
 from control_biometrico.infraestructura.lector_excel import (
     ENCABEZADOS_DEDICACION, ENCABEZADOS_HORARIOS, ENCABEZADOS_PERMISOS,
     REQUERIDOS_HORARIOS, _dia_semana, _leer_feriados, _localizar_encabezados, _texto_cedula,
@@ -255,9 +256,14 @@ def _leer_permisos(libro, periodo, preferida=None):
     filas = []
     anios_origen = set()
     periodos_reales = set()
-    for numero, fila in enumerate(hoja.iter_rows(min_row=fila_h + 1), fila_h + 1):
-        ident = _cedula(fila[columnas[col_id]]) if col_id in columnas else ""
-        nombre = str(fila[columnas[col_nombre]].value or "").strip() if col_nombre in columnas else ""
+    for numero, fila, nombre_actual, cedula_actual in iterar_registros_biometricos(
+        enumerate(hoja.iter_rows(min_row=fila_h + 1), fila_h + 1),
+        columnas.get(col_nombre),
+        columnas.get(col_id),
+        _cedula,
+    ):
+        ident = _cedula(cedula_actual) if cedula_actual is not None else ""
+        nombre = nombre_actual
         fecha = _fecha(fila[columnas[col_fecha]].value)
         fecha_original = fila[columnas[col_fecha]].value
         if not fecha and not ident and not nombre:

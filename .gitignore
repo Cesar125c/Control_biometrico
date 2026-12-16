@@ -1,4 +1,12 @@
 __pycache__/
-.venv/
+.venv*/
 *.xlsx
+*.xlsm
 *.pyc
+build/
+build_nuevo/
+dist_nuevo/
+*.tmp
+*.log
+*.bak
+*.old

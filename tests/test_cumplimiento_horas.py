@@ -10,7 +10,10 @@ from control_biometrico.dominio.modelos import Jornada
 from control_biometrico.infraestructura.reporte import exportar
 from control_biometrico.infraestructura.lector_excel import cargar, inspeccionar_libro
 from control_biometrico.aplicacion.servicio import generar
-from control_biometrico.presentacion.ventana import generar_plantilla_ayuda
+from control_biometrico.aplicacion import horas_semanales
+from control_biometrico.presentacion.ventana import (
+    generar_plantilla_ayuda, generar_plantilla_semanal,
+)
 
 
 class CumplimientoHorasTests(unittest.TestCase):
@@ -1023,6 +1026,19 @@ class CumplimientoHorasTests(unittest.TestCase):
             hoja_dedicacion="DEDICACION",
         )
         self.assertTrue(filas)
+
+    def test_plantilla_horas_semanales_contiene_las_tres_hojas_requeridas(self):
+        ruta = Path(self.tmp.name) / "plantilla_horas_semanales.xlsx"
+        generar_plantilla_semanal(ruta)
+        inspeccion = horas_semanales.inspeccionar_hojas(ruta)
+        self.assertEqual(
+            inspeccion["sugerencias"],
+            {
+                "biometrico": "BIOMETRICO",
+                "docentes": "DOCENTES",
+                "devengar": "DEVENGAR",
+            },
+        )
 
     def test_plantilla_ayuda_conserva_marcaciones_incompletas(self):
         ruta = Path(self.tmp.name) / "plantilla_ayuda_incompleta.xlsx"

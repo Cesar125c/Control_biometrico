@@ -10,6 +10,9 @@ from openpyxl.utils.datetime import from_excel
 
 from control_biometrico.dominio.modelos import Jornada
 from control_biometrico.dominio.nombres import clave
+from control_biometrico.dominio.registros_biometricos import (
+    es_fila_total_horas, iterar_registros_biometricos,
+)
 from control_biometrico.aplicacion.coincidencias import resolver_variantes
 
 
@@ -445,12 +448,13 @@ def cargar(
         periodos_detectados = set()
         bio_identidades_por_nombre = defaultdict(set)
         identidades_biometricas = set()
-        for numero, fila in enumerate(
-            biometrico.iter_rows(min_row=fila_b + 1), fila_b + 1
+        for numero, fila, valor_nombre, valor_cedula in iterar_registros_biometricos(
+            enumerate(biometrico.iter_rows(min_row=fila_b + 1), fila_b + 1),
+            indice(indices_b, "3. Apellidos y nombres"),
+            indice(indices_b, "4. Cedula"),
+            _texto_cedula,
         ):
             valor_fecha = fila[indice(indices_b, "7. Fecha")].value
-            valor_nombre = fila[indice(indices_b, "3. Apellidos y nombres")].value
-            valor_cedula = fila[indice(indices_b, "4. Cedula")]
             valor_entrada = fila[indice(indices_b, "8. Marc/Ent")].value
             valor_salida = fila[indice(indices_b, "9. Marc/Sal")].value
             valor_observacion = fila[indices_b[clave("9. Observaciones")]].value if clave("9. Observaciones") in indices_b else None
@@ -769,6 +773,8 @@ def inspeccionar_libro(ruta):
             filas_fecha_invalida = []
             try:
                 for numero, fila in enumerate(hoja.iter_rows(min_row=fila_b + 1, values_only=True), fila_b + 1):
+                    if es_fila_total_horas(fila):
+                        continue
                     relevantes = tuple(fila[indices[clave(nombre)]] for nombre in REQUERIDOS_BIOMETRICO)
                     if all(_vacio(valor) for valor in relevantes):
                         continue
